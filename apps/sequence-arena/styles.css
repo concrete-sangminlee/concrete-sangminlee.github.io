@@ -380,6 +380,11 @@ body,
   pointer-events: none;
 }
 
+/* English mode (app.js sets <html lang="en">): CSS-generated badges carry their own copy. */
+html[lang="en"] .copy-flash::after {
+  content: "Copied ✓";
+}
+
 @keyframes copyFlashPulse {
   0% { box-shadow: 0 0 0 0 rgba(46, 127, 90, 0.48); }
   45% { box-shadow: 0 0 0 10px rgba(46, 127, 90, 0); }
@@ -1838,7 +1843,8 @@ body[data-static-host="true"][data-has-room="false"] .game-layout {
 }
 
 .board-panel::after {
-  content: "AI 계산 중";
+  /* Set from the locale by render(). */
+  content: attr(data-thinking-label);
   position: absolute;
   top: 50%;
   left: 50%;
@@ -2172,6 +2178,10 @@ body[data-selected="true"] #game-canvas {
   box-shadow: 0 6px 14px rgba(84, 52, 11, 0.36);
   animation: scoreBadgePop 1100ms cubic-bezier(0.2, 0.8, 0.2, 1);
   pointer-events: none;
+}
+
+html[lang="en"] .score-row.score-flash::after {
+  content: "+1 sequence";
 }
 
 @keyframes scoreFlash {
@@ -9202,6 +9212,49 @@ body[data-solo="true"] .gateway-panel #leave-room-btn {
   min-height: var(--touch-target);
 }
 
+/* Phones: the host could only copy the 6-letter code — 링크 복사 and 공유 were hidden at ≤680px
+   while the hint still said "링크 복사: 버튼 클릭 또는 C". The native share sheet is the best
+   way to invite from a phone, so both come back (the spectator link and "open" stay hidden). */
+@media (max-width: 680px) {
+  body[data-has-room="true"]:not([data-solo="true"]) #copy-room-btn,
+  body[data-has-room="true"]:not([data-solo="true"]) #share-room-btn {
+    display: inline-flex;
+  }
+
+  body[data-has-room="true"] .room-link-hint {
+    display: none;
+  }
+
+  body[data-has-room="true"] .share-actions-card .ghost-button,
+  body[data-has-room="true"] .share-actions-card .primary-button,
+  body[data-has-room="true"] #start-test-btn {
+    min-height: var(--touch-target);
+  }
+}
+
+/* Phones, after a game: rematch votes, "left the room" and "disconnected" were invisible (the
+   board toast is hidden in the finished state to keep the old winner pill clear, and phones
+   no longer show that pill). */
+@media (max-width: 680px), (orientation: landscape) and (max-height: 500px) {
+  body[data-game-chrome="on"][data-game="finished"] .game-toast:not([hidden]) {
+    display: block !important;
+  }
+}
+
+/* Spectators: the player-only hand actions (cancel / discard dead / hint) and the room host's
+   settings are not theirs to use. They used to show disabled, which read as "broken". */
+body[data-role="spectator"] #cancel-selection-btn,
+body[data-role="spectator"] #discard-dead-btn,
+body[data-role="spectator"] #hint-btn {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+body[data-role="spectator"] .gateway-panel .host-settings-card,
+body[data-role="spectator"] .gateway-panel #start-test-btn {
+  display: none !important;
+}
+
 /* 44px targets in the sheet and the chat strip (were 38px and 30×40). */
 body[data-game-sheet="open"] .gateway-panel #start-test-btn,
 body[data-game-sheet="open"] .gateway-panel #copy-code-btn {
@@ -9236,9 +9289,10 @@ body[data-game-chrome="on"] #chat-panel .chat-phrase-btn {
    The drawer is a bottom sheet; with the keyboard up the input sat behind it (360×640 and
    every landscape phone). While typing, the sheet sits on top of the keyboard (--kb-inset and
    --vv-h come from the visual viewport, app.js) and drops the tabs and quick reactions so the
-   log and the input fit. */
+   log and the input fit. The trigger is the whole form (:focus-within) and the send button
+   does not take focus (app.js), so tapping 전송 no longer collapses the layout under the finger. */
 @media (max-width: 680px), (orientation: landscape) and (max-height: 500px) {
-  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-input:focus) {
+  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-form:focus-within) {
     top: auto;
     bottom: var(--kb-inset, 0px);
     height: calc(var(--vv-h, 100dvh) - 8px);
@@ -9247,17 +9301,16 @@ body[data-game-chrome="on"] #chat-panel .chat-phrase-btn {
     padding: var(--space-2) var(--space-3);
   }
 
-  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-input:focus) .side-tabs,
-  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-input:focus) .chat-quick,
-  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-input:focus) .chat-char-count {
+  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-form:focus-within) .side-tabs,
+  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-form:focus-within) .chat-quick {
     display: none;
   }
 
-  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-input:focus) #chat-panel {
+  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-form:focus-within) #chat-panel {
     padding: var(--space-2);
   }
 
-  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-input:focus) #chat-panel .chat-log {
+  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-form:focus-within) #chat-panel .chat-log {
     min-height: 32px;
   }
 }

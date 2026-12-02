@@ -13,6 +13,14 @@ import { createSeededRng } from "./rng.js";
 import { buildReplayRecord, MAX_REPLAY_MOVES } from "./replay.js";
 import { explainMove } from "./analysis.js";
 
+// Korean subject particle for a generated name: 이 after a final consonant, 가 otherwise
+// ("코발트 봇이", "루비 민지가"). Non-Hangul endings keep 이, the previous fixed choice.
+function subjectParticle(word) {
+  const code = String(word || "").trim().slice(-1).charCodeAt(0);
+  if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 === 0 ? "가" : "이";
+  return "이";
+}
+
 const LOCAL_ROOM_CODE = "SOLO";
 const LOCAL_BOT_SESSION_ID = "local-cobalt-bot";
 const LOCAL_BOT_NAME = "코발트 봇";
@@ -391,7 +399,7 @@ export class LocalSoloRuntime {
       return;
     }
     this.room.botThinkingSeatIndex = seat.seatIndex;
-    this.emit(`${seat.name}이 다음 수를 고르는 중입니다.`);
+    this.emit(`${seat.name}${subjectParticle(seat.name)} 다음 수를 고르는 중입니다.`);
     this.botTimer = BOT_TIMER_PENDING;
     const timerId = this.timerApi.setTimeout?.(() => this.takeBotTurn(seat.seatIndex), this.botDelayMs);
     if (this.botTimer === BOT_TIMER_PENDING) {

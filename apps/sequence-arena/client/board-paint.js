@@ -6,6 +6,7 @@
 // scoped means the ~400 extracted lines and their drawBoard call sites moved here
 // byte-identical (no signature threading), which is what made this split safe.
 import { TEAM_META } from "../shared/game-core.js";
+import { t } from "./i18n.js";
 
 let ctx = null;
 
@@ -167,7 +168,7 @@ export function drawChip(x, y, radius, team, locked, compact = false) {
   // Center monogram — team initial in white serif on the medallion. Reads like the
   // denomination stamp on a poker chip and gives players a quick at-a-glance team check
   // even when colors are hard to distinguish (color-blind users).
-  const initial = team === "A" ? "루" : "코";
+  const initial = t(team === "A" ? "board.chip.ruby" : "board.chip.cobalt");
   ctx.save();
   ctx.fillStyle = "rgba(255, 250, 232, 0.94)";
   ctx.textAlign = "center";

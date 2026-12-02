@@ -49,14 +49,26 @@ function persistStoredReplays() {
 }
 
 export function describeReplayRecord(record) {
-  const { statsDifficultyLabel } = host;
-  const winnerLabel = record.winner === "A" ? "루비 승" : record.winner === "B" ? "코발트 승" : "무승부";
+  const { statsDifficultyLabel, t } = host;
+  const winnerLabel =
+    record.winner === "A" ? t("replay.record.rubyWin") : record.winner === "B" ? t("replay.record.cobaltWin") : t("replay.record.draw");
   const modeLabel = record.tutorial
-    ? "가이드"
+    ? t("replay.record.tutorial")
     : record.daily
-      ? `데일리 #${record.daily.number}`
-      : `솔로 · ${statsDifficultyLabel(record.difficulty)}`;
-  return `${modeLabel} · ${winnerLabel} · ${record.moves.length}수`;
+      ? t("replay.record.daily", { n: record.daily.number })
+      : t("replay.record.solo", { difficulty: statsDifficultyLabel(record.difficulty) });
+  return `${modeLabel} · ${winnerLabel} · ${t("replay.record.moves", { n: record.moves.length })}`;
+}
+
+// Saved entries persist the label they were saved with (in that session's language), so the
+// list re-describes the record in the active locale and keeps the stored label as a fallback.
+function replayEntryLabel(entry) {
+  try {
+    if (entry.record) return describeReplayRecord(entry.record);
+  } catch {
+    // fall through to the stored label
+  }
+  return entry.label || "";
 }
 
 export function savePendingReplay() {
@@ -144,37 +156,43 @@ function renderReplaySnapshot() {
     refs.replayPlayerStatus.textContent = statusText;
   }
   if (refs.replaySrSummary) {
-    refs.replaySrSummary.textContent = `리플레이 ${activeReplayPlayback.index}번째 수, 전체 ${total - 1}수. ${statusText}`;
+    refs.replaySrSummary.textContent = t("replay.srSummary", { i: activeReplayPlayback.index, n: total - 1, status: statusText });
   }
   renderReplayEvalBar();
 }
 
 // Load a validated record into the player and show its first state.
 function startReplayPlayback(record) {
-  const { validateReplayRecord, replayGame, analyzeReplay } = host;
+  const { validateReplayRecord, replayGame, analyzeReplayAsync, t } = host;
   const clean = validateReplayRecord(record);
   if (!clean) {
-    setReplayImportFeedback("리플레이를 재생할 수 없습니다. 올바른 리플레이가 아닙니다.");
+    setReplayImportFeedback(t("replay.import.invalidRecord"));
     return false;
   }
   let result;
   try {
     result = replayGame(clean);
   } catch {
-    setReplayImportFeedback("리플레이를 재생하는 중 오류가 발생했습니다.");
+    setReplayImportFeedback(t("replay.import.playbackError"));
     return false;
   }
   // Deterministic offline analysis (fixed reference depth) for the eval bar + moments list.
-  // Purely explanatory — it never touches gameplay. Failures degrade gracefully to no bar.
-  let analysis = { evalTimeline: [], moments: [] };
-  try {
-    analysis = analyzeReplay(clean);
-  } catch {
-    analysis = { evalTimeline: [], moments: [] };
-  }
-  activeReplayPlayback = { snapshots: result.snapshots, index: 0, record: clean, analysis };
+  // Purely explanatory, it never touches gameplay. It runs in the bot worker (it took 0.6-0.8 s
+  // on a throttled phone on the main thread), so the board shows at once and the bar and
+  // moments fill in when it answers. Failures degrade gracefully to no bar.
+  const playback = { snapshots: result.snapshots, index: 0, record: clean, analysis: null };
+  activeReplayPlayback = playback;
   renderReplayAnalysis();
   renderReplaySnapshot();
+  Promise.resolve()
+    .then(() => analyzeReplayAsync(clean))
+    .catch(() => null)
+    .then((analysis) => {
+      if (activeReplayPlayback !== playback) return;
+      playback.analysis = analysis || { evalTimeline: [], moments: [] };
+      renderReplayAnalysis();
+      renderReplayEvalBar();
+    });
   return true;
 }
 
@@ -192,7 +210,7 @@ function evalToPercent(score) {
 // 50%); index i (>=1) reflects evalTimeline[i-1] (the eval AFTER ply i-1). Reduced-motion +
 // forced-colors friendly: the fill width is set inline and CSS owns the transition/hi-contrast.
 function renderReplayEvalBar() {
-  const { refs } = host;
+  const { refs, t } = host;
   if (!refs.replayEvalBar || !refs.replayEvalFill || !activeReplayPlayback) return;
   const timeline = activeReplayPlayback.analysis?.evalTimeline || [];
   if (timeline.length === 0) {
@@ -208,8 +226,8 @@ function renderReplayEvalBar() {
   }
   const percent = evalToPercent(score);
   refs.replayEvalFill.style.width = `${percent}%`;
-  const lean = percent > 55 ? "루비 우세" : percent < 45 ? "코발트 우세" : "균형";
-  refs.replayEvalBar.setAttribute("aria-label", `국면 우세 막대: 루비 ${percent}% · ${lean}`);
+  const lean = percent > 55 ? t("analysis.lean.ruby") : percent < 45 ? t("analysis.lean.cobalt") : t("analysis.lean.even");
+  refs.replayEvalBar.setAttribute("aria-label", t("analysis.evalBar.aria", { percent, lean }));
 }
 
 // Render the post-game moments list + a one-line summary. i18n KEYS from shared/analysis.js
@@ -218,8 +236,15 @@ function renderReplayEvalBar() {
 function renderReplayAnalysis() {
   const { refs, t } = host;
   if (!refs.replayAnalysisSection || !activeReplayPlayback) return;
-  const moments = activeReplayPlayback.analysis?.moments || [];
   if (!refs.replayAnalysisMoments) return;
+  if (!activeReplayPlayback.analysis) {
+    // Still running in the worker.
+    refs.replayAnalysisSection.hidden = false;
+    refs.replayAnalysisMoments.replaceChildren();
+    if (refs.replayAnalysisSummary) refs.replayAnalysisSummary.textContent = t("analysis.pending");
+    return;
+  }
+  const moments = activeReplayPlayback.analysis.moments || [];
   if (moments.length === 0) {
     refs.replayAnalysisSection.hidden = false;
     refs.replayAnalysisMoments.replaceChildren();
@@ -279,10 +304,10 @@ function setReplayImportFeedback(text) {
 }
 
 async function copyReplayShareString(record) {
-  const { encodeReplayString, setFlashMessage, writeToClipboard, playSound, render } = host;
+  const { encodeReplayString, setFlashMessage, writeToClipboard, playSound, render, t } = host;
   const encoded = encodeReplayString(record);
   if (!encoded) {
-    setFlashMessage("리플레이 공유 문자열을 만들지 못했습니다.");
+    setFlashMessage(t("replay.share.buildFailed"));
     render();
     return;
   }
@@ -290,15 +315,15 @@ async function copyReplayShareString(record) {
   const copied = await writeToClipboard(encoded);
   setFlashMessage(
     copied
-      ? "리플레이 공유 문자열을 클립보드에 복사했습니다."
-      : "클립보드 복사에 실패했습니다. 브라우저 권한을 확인해 주세요."
+      ? t("replay.share.copied")
+      : t("share.copyFailed")
   );
   if (copied) playSound("tap");
   render();
 }
 
 function renderReplayList() {
-  const { refs, getStoredReplays, setStoredReplays } = host;
+  const { refs, getStoredReplays, setStoredReplays, t } = host;
   if (!refs.replayList) return;
   const items = getStoredReplays().map((entry) => {
     const li = document.createElement("li");
@@ -308,7 +333,7 @@ function renderReplayList() {
     meta.className = "replay-item-meta";
     const label = document.createElement("span");
     label.className = "replay-item-label";
-    label.textContent = entry.label || describeReplayRecord(entry.record);
+    label.textContent = replayEntryLabel(entry);
     const when = document.createElement("span");
     when.className = "replay-item-when";
     when.textContent = entry.savedAt ? entry.savedAt.slice(0, 10) : "";
@@ -320,8 +345,8 @@ function renderReplayList() {
     const playBtn = document.createElement("button");
     playBtn.type = "button";
     playBtn.className = "primary-button replay-play-btn";
-    playBtn.textContent = "▶ 재생";
-    playBtn.setAttribute("aria-label", `${label.textContent} 재생`);
+    playBtn.textContent = t("replay.list.play");
+    playBtn.setAttribute("aria-label", t("replay.list.playAria", { label: label.textContent }));
     playBtn.addEventListener("click", () => {
       if (startReplayPlayback(entry.record)) {
         setReplayImportFeedback("");
@@ -331,15 +356,15 @@ function renderReplayList() {
     const shareBtn = document.createElement("button");
     shareBtn.type = "button";
     shareBtn.className = "ghost-button replay-share-btn";
-    shareBtn.textContent = "공유 문자열 복사";
-    shareBtn.setAttribute("aria-label", `${label.textContent} 공유 문자열 복사`);
+    shareBtn.textContent = t("replay.list.share");
+    shareBtn.setAttribute("aria-label", t("replay.list.shareAria", { label: label.textContent }));
     shareBtn.addEventListener("click", () => copyReplayShareString(entry.record));
 
     const deleteBtn = document.createElement("button");
     deleteBtn.type = "button";
     deleteBtn.className = "ghost-button replay-delete-btn";
-    deleteBtn.textContent = "삭제";
-    deleteBtn.setAttribute("aria-label", `${label.textContent} 삭제`);
+    deleteBtn.textContent = t("replay.list.delete");
+    deleteBtn.setAttribute("aria-label", t("replay.list.deleteAria", { label: label.textContent }));
     deleteBtn.addEventListener("click", () => {
       setStoredReplays(getStoredReplays().filter((existing) => existing.id !== entry.id));
       persistStoredReplays();
@@ -357,9 +382,14 @@ function renderReplayList() {
 }
 
 export function openReplayModal() {
-  const { refs, setBackgroundInert } = host;
+  const { refs, setBackgroundInert, t } = host;
   if (!refs.replayModal) return;
   replayPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  // The idle status line is authored Korean markup; repaint it in the active locale until a
+  // replay is loaded (playback overwrites it with the step status).
+  if (!activeReplayPlayback && refs.replayPlayerStatus) {
+    refs.replayPlayerStatus.textContent = t("replay.status.idle");
+  }
   renderReplayList();
   refs.replayModal.hidden = false;
   document.body.classList.add("help-open");
@@ -383,15 +413,15 @@ export function closeReplayModal() {
 }
 
 function importReplayFromInput() {
-  const { refs, decodeReplayString, playSound } = host;
+  const { refs, decodeReplayString, playSound, t } = host;
   const raw = refs.replayImportInput?.value || "";
   const record = decodeReplayString(raw.trim());
   if (!record) {
-    setReplayImportFeedback("리플레이 문자열을 인식하지 못했습니다. 올바른 공유 문자열을 붙여넣어 주세요.");
+    setReplayImportFeedback(t("replay.import.unrecognized"));
     return;
   }
   if (startReplayPlayback(record)) {
-    setReplayImportFeedback(`불러왔습니다: ${describeReplayRecord(record)}. 재생 컨트롤로 수를 넘겨 보세요.`);
+    setReplayImportFeedback(t("replay.import.loaded", { desc: describeReplayRecord(record) }));
     playSound("tap");
   }
 }
@@ -403,7 +433,7 @@ export function openAnalysisForPending() {
   const { getPendingReplay, setFlashMessage, announcePolite, t, render } = host;
   const pendingReplayToSave = getPendingReplay();
   if (!pendingReplayToSave) {
-    setFlashMessage("분석할 경기가 없습니다.");
+    setFlashMessage(t("analysis.none"));
     render();
     return;
   }

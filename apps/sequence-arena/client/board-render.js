@@ -18,6 +18,7 @@ import {
   drawCompactCardFace,
   drawCompactRemoveMarker,
 } from "./board-paint.js";
+import { t } from "./i18n.js";
 
 let host = null;
 
@@ -100,7 +101,7 @@ export function drawPlaceholderBoard() {
   ctx.fillText("Sequence Arena", size / 2, size / 2 - 22);
   ctx.font = '700 18px "Trebuchet MS", sans-serif';
   ctx.fillStyle = isDark ? "rgba(244, 232, 196, 0.62)" : "rgba(44, 31, 17, 0.62)";
-  ctx.fillText("방 준비 완료", size / 2, size / 2 + 22);
+  ctx.fillText(t("board.lobby.ready"), size / 2, size / 2 + 22);
 }
 
 // Tiny offscreen canvas filled with a woven-felt look: a base tint plus a few diagonal

@@ -41,10 +41,13 @@ export function trustedScriptURL(url) {
 // than their search.
 const WORKER_TIERS = new Set(["master", "grandmaster", "legend"]);
 
-// Returns a chooseAction(game, player, difficulty) for LocalSoloRuntime: the slow tiers get a
-// Promise answered by the worker, everything else (and every call once the worker has
-// failed) goes to `fallback` on the main thread.
-export function createBotWorkerChooser(fallback) {
+// One worker for the bot search and the replay analysis. Returns
+//   chooseAction(game, player, difficulty): for LocalSoloRuntime; the slow tiers get a Promise
+//     answered by the worker, everything else goes to chooseFallback on the main thread;
+//   analyzeReplay(record): always a Promise; on the main thread when the worker is unavailable.
+// After the worker fails once (offline with a stale cache, a blocked URL), every call uses the
+// fallbacks.
+export function createBotWorkerClient({ chooseFallback, analyzeFallback }) {
   let worker = null;
   let broken = typeof Worker !== "function";
   let nextId = 0;
@@ -71,7 +74,7 @@ export function createBotWorkerChooser(fallback) {
       return null;
     }
     worker.addEventListener("message", (event) => {
-      const { id, action, error } = event.data || {};
+      const { id, result, error } = event.data || {};
       const entry = pending.get(id);
       if (!entry) {
         return;
@@ -80,29 +83,39 @@ export function createBotWorkerChooser(fallback) {
       if (error) {
         entry.reject(new Error(error));
       } else {
-        entry.resolve(action);
+        entry.resolve(result);
       }
     });
-    // Fires when the module fails to load (offline with a stale cache, a blocked URL): the
-    // waiting turn falls back to the main thread and later turns skip the worker.
     worker.addEventListener("error", () => failAll(new Error("bot worker failed")));
     return worker;
   }
 
-  return function chooseAction(game, player, difficulty) {
-    if (!WORKER_TIERS.has(difficulty) || !ensureWorker()) {
-      return fallback(game, player, difficulty);
-    }
+  function request(message) {
     nextId += 1;
     const id = nextId;
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
       try {
-        worker.postMessage({ id, game, seatIndex: player.seatIndex, difficulty });
+        worker.postMessage({ id, ...message });
       } catch (error) {
         pending.delete(id);
         reject(error);
       }
     });
+  }
+
+  return {
+    chooseAction(game, player, difficulty) {
+      if (!WORKER_TIERS.has(difficulty) || !ensureWorker()) {
+        return chooseFallback(game, player, difficulty);
+      }
+      return request({ kind: "choose", game, seatIndex: player.seatIndex, difficulty });
+    },
+    analyzeReplay(record) {
+      if (!ensureWorker()) {
+        return Promise.resolve().then(() => analyzeFallback(record));
+      }
+      return request({ kind: "analyze", record }).catch(() => analyzeFallback(record));
+    },
   };
 }

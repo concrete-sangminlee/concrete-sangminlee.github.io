@@ -16,6 +16,9 @@ export const TEAM_META = {
   B: { name: "Team Cobalt", color: "#3d68d6", soft: "#d8e5ff", text: "#183c94" },
 };
 
+// Korean log names. TEAM_META.name stays as stored match history has it.
+const TEAM_LOG_NAME = { A: "루비 팀", B: "코발트 팀" };
+
 const CORNER_SET = new Set(["0,0", "0,9", "9,0", "9,9"]);
 
 export function shuffle(list, rng = Math.random) {
@@ -187,7 +190,7 @@ export function createGame(seatEntries, rng = Math.random) {
   };
 
   dealHands(game, rng);
-  addLog(game, "새 멀티플레이 게임을 시작했습니다. 플레이어 1부터 진행합니다.");
+  addLog(game, `새 게임을 시작했습니다. ${game.players[0]?.name ?? "첫 플레이어"}님부터 진행합니다.`);
   return game;
 }
 
@@ -390,7 +393,7 @@ function finishTurnAfterDraw(game, player, description) {
   if (game.teamScores[player.team] >= REQUIRED_SEQUENCES) {
     game.winner = player.team;
     game.phase = "finished";
-    addLog(game, `${TEAM_META[player.team].name} 승리! ${REQUIRED_SEQUENCES}개의 시퀀스를 완성했습니다.`);
+    addLog(game, `${TEAM_LOG_NAME[player.team]} 승리! 시퀀스 ${REQUIRED_SEQUENCES}개를 완성했습니다.`);
     return;
   }
 
@@ -429,7 +432,8 @@ export function discardPendingCard(game, seatIndex) {
     card: { ...card },
     description: pending.description,
   };
-  addLog(game, `${player.name}님이 ${card.label} 카드를 버림 더미에 내려놓았습니다. 덱에서 새 카드를 뽑으세요.`);
+  // No "draw now" instruction: the log is shared (it followed every bot move too).
+  addLog(game, `${player.name}님이 ${card.label} 카드를 버림 더미에 내려놓았습니다.`);
   return { ok: true, pendingStep: game.pendingStep };
 }
 
@@ -536,7 +540,7 @@ export function playCard(game, seatIndex, cardId, targetCellId, rng = Math.rando
       game,
       seatIndex,
       card,
-      `${player.name}님이 ${card.label}로 ${TEAM_META[removedTeam].name} 칩을 제거했습니다.`
+      `${player.name}님이 ${card.label}로 ${TEAM_LOG_NAME[removedTeam]} 칩을 제거했습니다.`
     );
   }
 
@@ -544,7 +548,7 @@ export function playCard(game, seatIndex, cardId, targetCellId, rng = Math.rando
   const createdSequences = registerSequences(game, player.team, targetCellId);
   let message = `${player.name}님이 ${card.label}로 ${target.label} (${target.row + 1},${target.col + 1}) 칸에 칩을 놓았습니다.`;
   if (createdSequences > 0) {
-    message += ` ${TEAM_META[player.team].name}이 시퀀스 ${createdSequences}개를 완성했습니다.`;
+    message += ` ${TEAM_LOG_NAME[player.team]}이 시퀀스 ${createdSequences}개를 완성했습니다.`;
   }
   return beginPendingCardStep(game, seatIndex, card, message);
 }

@@ -17,6 +17,8 @@
 // jitter so a mass reconnect (server restart) does not thundering-herd. After 8 attempts the
 // auto-reconnect pauses and the user must retry manually. These live here because only the
 // functions in this module read them.
+import { t } from "./i18n.js";
+
 const RECONNECT_BACKOFF_BASE_MS = 1500;
 const RECONNECT_BACKOFF_MAX_MS = 30_000;
 const RECONNECT_BACKOFF_JITTER_MS = 400;
@@ -30,10 +32,10 @@ export function bindNetClientContext(context) {
 
 export function formatRetryDelay(ms) {
   if (!ms || ms <= 0) {
-    return "곧";
+    return t("conn.retryDelay.soon");
   }
   const seconds = Math.max(1, Math.ceil(ms / 1000));
-  return `${seconds}초 뒤`;
+  return t("conn.retryDelay.seconds", { s: seconds });
 }
 
 export function clearReconnectCountdownTimer() {
@@ -61,10 +63,11 @@ function updateReconnectCountdownUi() {
   const delayLabel = formatRetryDelay(remaining);
   const attempts = clientState.reconnectAttempts || 1;
   const maxAttempts = RECONNECT_MAX_ATTEMPTS;
-  refs.connectionIndicator.textContent = `연결 복구 중${
-    clientState.reconnectAttempts ? ` (${clientState.reconnectAttempts}회)` : ""
-  } · ${delayLabel} 재시도`;
-  refs.offlineText.textContent = `연결이 끊겨 재접속을 시도 중입니다 (${attempts}/${maxAttempts}번째). ${delayLabel} 자동 재시도됩니다.`;
+  refs.connectionIndicator.textContent = t("conn.recovering", {
+    attempts: clientState.reconnectAttempts ? t("conn.recoveringAttempts", { count: clientState.reconnectAttempts }) : "",
+    delay: t("conn.recoveringDelay", { delay: delayLabel }),
+  });
+  refs.offlineText.textContent = t("conn.banner.countdown", { attempts, max: maxAttempts, delay: delayLabel });
   if (remaining <= 0) {
     clearReconnectCountdownTimer();
   }
@@ -95,7 +98,7 @@ export function sendSocket(payload) {
     return;
   }
   if (!clientState.socketReady || !clientState.socket) {
-    setFlashMessage("서버 연결을 기다리는 중입니다.");
+    setFlashMessage(t("conn.waitingServer"));
     return;
   }
   // socketReady can briefly be true while the socket is already in the CLOSING state (the
@@ -105,7 +108,7 @@ export function sendSocket(payload) {
   try {
     clientState.socket.send(JSON.stringify(payload));
   } catch {
-    setFlashMessage("연결이 종료 중입니다. 잠시 후 자동으로 재연결됩니다.");
+    setFlashMessage(t("conn.closing"));
   }
 }
 
@@ -113,21 +116,21 @@ function getWebSocketCloseLabel(event = {}) {
   const code = typeof event.code === "number" ? event.code : null;
   const reason = typeof event.reason === "string" ? event.reason.trim() : "";
   if (!code) {
-    return reason ? `연결이 끊겼습니다. ${reason}` : "연결이 끊겼습니다.";
+    return reason ? t("conn.close.withReason", { reason }) : t("conn.close.plain");
   }
   if (code === 1000) {
-    return "연결이 정상 종료되었습니다. 새로고침으로 다시 시작하세요.";
+    return t("conn.close.normal");
   }
   if (code === 1001) {
-    return "서버가 연결을 종료했습니다. 네트워크를 확인한 뒤 다시 시도하세요.";
+    return t("conn.close.goingAway");
   }
   if (code === 1006) {
-    return "네트워크 연결이 예기치 않게 끊어졌습니다. 재연결을 시도합니다.";
+    return t("conn.close.abnormal");
   }
   if (code === 1011) {
-    return "서버 내부 오류로 연결이 종료되었습니다. 잠시 후 다시 시도하세요.";
+    return t("conn.close.serverError");
   }
-  return `연결이 예기치 않게 종료되었습니다 (코드 ${code}).${reason ? ` 사유: ${reason}` : ""}`;
+  return t("conn.close.code", { code, reason: reason ? t("conn.close.reason", { reason }) : "" });
 }
 
 export function connectSocket() {
@@ -162,6 +165,7 @@ export function connectSocket() {
     isOfflineOnlyRuntime,
     applyQueueStatus,
     applyMatchFound,
+    engineText,
   } = host;
   if (clientState.localMode) {
     return;
@@ -170,8 +174,8 @@ export function connectSocket() {
   clientState.reconnectDelayMs = 0;
   clearReconnectCountdownTimer();
   if (isOfflineOnlyRuntime()) {
-    refs.connectionIndicator.textContent = "서버 없음 · 오프라인 솔로 가능";
-    setFlashMessage("서버가 없는 정적 실행 환경입니다. 오프라인 솔로로 바로 플레이할 수 있습니다.");
+    refs.connectionIndicator.textContent = t("conn.noServer");
+    setFlashMessage(t("conn.staticHostNotice"));
     render();
     return;
   }
@@ -186,11 +190,11 @@ export function connectSocket() {
   } catch {
     clientState.reconnectDelayMs = 0;
     clearReconnectCountdownTimer();
-    refs.connectionIndicator.textContent = "서버 없음 · 오프라인 솔로 가능";
-    setFlashMessage("실시간 서버에 연결할 수 없습니다. 오프라인 솔로를 사용할 수 있습니다.");
-    showOfflineBanner("실시간 서버에 연결할 수 없습니다. 오프라인 솔로로 계속 진행할 수 있습니다.", {
+    refs.connectionIndicator.textContent = t("conn.noServer");
+    setFlashMessage(t("conn.unreachableFlash"));
+    showOfflineBanner(t("conn.unreachableBanner"), {
       offline: true,
-      buttonLabel: "지금 다시 시도",
+      buttonLabel: t("banner.offline.retry"),
       showOfflineFallback: canFallbackToOfflineSolo(),
     });
     render();
@@ -211,7 +215,7 @@ export function connectSocket() {
     clientState.reconnectAttempts = 0;
     clientState.reconnectDelayMs = 0;
     clearReconnectCountdownTimer();
-    refs.connectionIndicator.textContent = "실시간 연결됨";
+    refs.connectionIndicator.textContent = t("conn.live");
     clientState.reconnectPaused = false;
     hideOfflineBanner();
     render();
@@ -235,14 +239,19 @@ export function connectSocket() {
     }
 
     if (payload.type === "hello") {
-      if (!clientState.sessionId) {
+      // A brand-new session has no seat anywhere. Persist only the session id here:
+      // saveSessionMeta() would also store the ?room= code as the "saved room", which turned a
+      // first visit from an invite link into a reconnect_room attempt that failed ("재접속할
+      // 저장된 좌석이…") and dropped the invite.
+      const freshSession = !clientState.sessionId;
+      if (freshSession) {
         clientState.sessionId = payload.sessionId;
-        saveSessionMeta();
+        safeLocalStorage.set(STORAGE_KEYS.session, payload.sessionId);
       }
       if (payload.protocolVersion != null && payload.protocolVersion !== CLIENT_PROTOCOL_VERSION) {
         warnProtocolMismatch(payload.protocolVersion);
       }
-      if (shouldReconnectSavedRoom()) {
+      if (!freshSession && shouldReconnectSavedRoom()) {
         reconnectToSavedRoom();
       } else {
         maybeAutoJoinSharedRoom();
@@ -254,13 +263,13 @@ export function connectSocket() {
       // Another tab of this browser claimed the same seat. Show the message but do NOT
       // attempt to reconnect — that would just claim the seat back from the active tab and
       // start a ping-pong. The close handler honours sessionTakenOver to skip backoff.
-      setFlashMessage(payload.message || "다른 탭이 좌석을 이어받았습니다.");
-      announceAssertive("이 탭의 세션이 다른 탭에 이전되었습니다.");
+      setFlashMessage(payload.message ? engineText(payload.message) : t("conn.takenOver"));
+      announceAssertive(t("conn.takenOverAnnounce"));
       clientState.sessionTakenOver = true;
       return;
     }
     if (payload.type === "error") {
-      const message = payload.message || "요청을 처리하지 못했습니다.";
+      const message = payload.message || t("conn.requestFailed");
       if (message.includes("관전 입장이 닫혀 있습니다") && !message.includes("방이 가득 찼고")) {
         setJoinRolePreference("player");
         applyJoinServerErrorHint(message);
@@ -292,7 +301,7 @@ export function connectSocket() {
           if (refs.joinCode) {
             refs.joinCode.value = recoveredRoomCode;
           }
-          setFlashMessage(`${recoveredRoomCode} 방으로 플레이어 재입장 시도 중입니다.`);
+          setFlashMessage(t("join.rejoinAsPlayer", { code: recoveredRoomCode }));
           clientState.lastName = recoveredName;
           clientState.roomCode = recoveredRoomCode;
           sendSocket({
@@ -305,18 +314,19 @@ export function connectSocket() {
           render();
           return;
         }
-        setFlashMessage("관전 입장이 닫혀 있습니다. 플레이어로 전환해 다시 입장해 주세요.");
+        setFlashMessage(t("join.spectatorClosedRetry"));
         return;
       }
       if (message.includes("방이 가득 찼고 관전 입장이 닫혀 있습니다")) {
         applyJoinServerErrorHint(message);
-        setFlashMessage("방이 가득 찼고 관전 입장이 닫혀 있습니다.");
+        setFlashMessage(t("join.fullAndClosed"));
         return;
       }
-      setFlashMessage(message);
+      // Matching below keeps reading the raw (Korean) server text; only the display is mapped.
+      setFlashMessage(engineText(message));
       applyJoinServerErrorHint(message);
       if (message.includes("채팅")) {
-        setChatFeedback(message, "error");
+        setChatFeedback(engineText(message), "error");
       }
       playSound("error");
       // A non-existent room code in the URL would otherwise auto-rejoin and fail again on
@@ -384,16 +394,16 @@ export function connectSocket() {
     if (clientState.quickMatchQueued) {
       clientState.quickMatchQueued = false;
       clientState.quickMatchStatus = null;
-      setFlashMessage("연결이 끊겨 빠른 대전 대기열에서 빠졌습니다. 다시 연결되면 다시 시작해 주세요.");
+      setFlashMessage(t("quickMatch.droppedOnClose"));
     }
     if (clientState.sessionTakenOver) {
       // Another tab took over this seat — do not reconnect, that would just take it back
       // and start a ping-pong. Show a quiet "this tab is dormant" banner state.
       clearReconnectCountdownTimer();
-      refs.connectionIndicator.textContent = "다른 탭에서 이어받음";
-      showOfflineBanner("이 탭은 현재 비활성 상태입니다. 새로 연결하려면 화면을 새로고침하세요.", {
+      refs.connectionIndicator.textContent = t("conn.takenOverIndicator");
+      showOfflineBanner(t("conn.dormantBanner"), {
         reconnectsPaused: true,
-        buttonLabel: "재연결",
+        buttonLabel: t("conn.reconnect"),
       });
       render();
       return;
@@ -403,12 +413,12 @@ export function connectSocket() {
       clientState.reconnectPaused = true;
       clientState.reconnectDelayMs = 0;
       clearReconnectCountdownTimer();
-      refs.connectionIndicator.textContent = "연결 실패 · 수동 재연결 필요";
-      setFlashMessage("연결이 자주 끊겨서 자동 재연결이 중단되었습니다. 지금 다시 시도 버튼을 눌러 수동으로 재연결하세요.");
+      refs.connectionIndicator.textContent = t("conn.failedIndicator");
+      setFlashMessage(t("conn.autoReconnectStopped"));
       const closeMessage = getWebSocketCloseLabel(event);
-      showOfflineBanner(`${closeMessage} 지금 다시 시도 버튼으로 한 번 직접 시도해 주세요.`, {
+      showOfflineBanner(t("conn.banner.manual", { message: closeMessage }), {
         reconnectsPaused: true,
-        buttonLabel: "수동 재연결",
+        buttonLabel: t("conn.manualReconnect"),
         showOfflineFallback: canFallbackToOfflineSolo(),
       });
       render();
@@ -423,13 +433,16 @@ export function connectSocket() {
     const jitter = Math.floor(Math.random() * RECONNECT_BACKOFF_JITTER_MS);
     const nextDelay = capped + jitter;
     clientState.reconnectDelayMs = nextDelay;
-    refs.connectionIndicator.textContent = `연결 끊김 · 재시도 중 (${clientState.reconnectAttempts}번째)`;
+    refs.connectionIndicator.textContent = t("conn.retryingIndicator", { n: clientState.reconnectAttempts });
     const closeMessage = getWebSocketCloseLabel(event);
     showOfflineBanner(
-      `${closeMessage} 재접속을 시도 중입니다 (${clientState.reconnectAttempts}/${RECONNECT_MAX_ATTEMPTS}번째). ${
-        formatRetryDelay(nextDelay)
-      } 자동 재시도됩니다.`,
-      { reconnectsPaused: false, buttonLabel: "지금 다시 시도" }
+      t("conn.banner.reconnecting", {
+        message: closeMessage,
+        n: clientState.reconnectAttempts,
+        max: RECONNECT_MAX_ATTEMPTS,
+        delay: formatRetryDelay(nextDelay),
+      }),
+      { reconnectsPaused: false, buttonLabel: t("banner.offline.retry") }
     );
     scheduleReconnectCountdown(nextDelay);
     render();
@@ -454,11 +467,11 @@ export function showOfflineBanner(message, options = {}) {
   refs.offlineBanner.hidden = false;
   const buttonLabel = typeof options.buttonLabel === "string" ? options.buttonLabel : null;
   const fallbackLabel =
-    typeof options.fallbackLabel === "string" ? options.fallbackLabel : "오프라인 솔로로 계속";
+    typeof options.fallbackLabel === "string" ? options.fallbackLabel : t("banner.offline.fallback");
   if (buttonLabel && refs.offlineRetryBtn) {
     refs.offlineRetryBtn.textContent = buttonLabel;
   } else if (refs.offlineRetryBtn) {
-    refs.offlineRetryBtn.textContent = "지금 다시 시도";
+    refs.offlineRetryBtn.textContent = t("banner.offline.retry");
   }
   if (refs.offlineText && typeof message === "string") {
     refs.offlineText.textContent = message;
@@ -478,7 +491,7 @@ export function showOfflineBanner(message, options = {}) {
     }
   }
   if (typeof announcePolite === "function") {
-    announcePolite(message || "연결이 끊겨 재접속을 시도하고 있습니다.");
+    announcePolite(message || t("conn.reconnectingAnnounce"));
   }
 }
 

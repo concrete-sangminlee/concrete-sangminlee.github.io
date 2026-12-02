@@ -1,4 +1,4 @@
-import { BOARD_SIZE, TEAM_META, getLegalTargets } from "./shared/game-core.js";
+import { BOARD_SIZE, REQUIRED_SEQUENCES, TEAM_META, getLegalTargets } from "./shared/game-core.js";
 import { LocalSoloRuntime } from "./shared/local-solo.js";
 import {
   dailyDateKey,
@@ -101,13 +101,35 @@ import {
   activeLocale,
   applyStaticTranslations,
   LOCALE_STORAGE_KEY,
+  LOCALES,
+  catalog,
 } from "./client/i18n.js";
-import { createBotWorkerChooser, trustedScriptURL } from "./client/bot-worker-client.js";
+import { localizeEngineText, localizeName } from "./client/engine-text.js";
+import { createBotWorkerClient, trustedScriptURL } from "./client/bot-worker-client.js";
 import { chooseBotAction } from "./shared/bot-ai.js";
+
+// Adopt the persisted locale before any module-level t() call (boot-time labels and the
+// constants below), so an English session never starts with Korean copy.
+getLocale();
+
+// Engine / runtime / server messages (game-core log lines, local-solo system messages, server
+// errors and broadcasts) arrive as Korean text — their tests assert that copy. English mode
+// maps the known templates where they are displayed; Korean mode shows them untouched.
+function engineText(text) {
+  return activeLocale() === "en" ? localizeEngineText(text) : text;
+}
+
+// Runtime-generated seat names ("코발트 봇", the default "플레이어") follow the locale on screen;
+// user-entered names pass through unchanged.
+function displayName(name) {
+  return activeLocale() === "en" ? localizeName(name) : name;
+}
 
 // Solo bot moves for the slow tiers are searched in a Web Worker so the page keeps
 // responding; the worker starts on the first such move.
-const chooseSoloBotAction = createBotWorkerChooser(chooseBotAction);
+// The same worker runs the post-game analysis (the replay modal's eval bar and moments).
+const botWorker = createBotWorkerClient({ chooseFallback: chooseBotAction, analyzeFallback: analyzeReplay });
+const chooseSoloBotAction = botWorker.chooseAction;
 
 const STORAGE_KEYS = {
   session: "sequence-arena-session",
@@ -334,6 +356,7 @@ const refs = {
   victoryWinner: document.getElementById("victory-winner"),
   victoryScore: document.getElementById("victory-score"),
   rematchBtn: document.getElementById("rematch-btn"),
+  boardPanel: document.querySelector(".board-panel"),
   rematchVoteStatus: document.getElementById("rematch-vote-status"),
   statusMessage: document.getElementById("status-message"),
   scoreRuby: document.getElementById("score-ruby"),
@@ -640,6 +663,12 @@ function clamp01(value, fallback = 0) {
 const STORAGE_JOIN_ROLE = safeLocalStorage.get(STORAGE_KEYS.joinAsSpectator);
 if (URL_JOIN_ROLE) {
   safeLocalStorage.set(STORAGE_KEYS.joinAsSpectator, URL_JOIN_ROLE);
+} else if (urlRoomCode) {
+  // A plain invite (?room= without role=spectator) asks for a player. The role an earlier
+  // spectator link stored used to seat this browser as a spectator on every later invite,
+  // with the checkbox that could undo it hidden.
+  joinRolePreference = "player";
+  safeLocalStorage.set(STORAGE_KEYS.joinAsSpectator, "player");
 } else if (STORAGE_JOIN_ROLE === "player" || STORAGE_JOIN_ROLE === "spectator") {
   joinRolePreference = STORAGE_JOIN_ROLE;
 }
@@ -650,9 +679,8 @@ const IS_IOS =
 
 const persistedRoomCode = safeLocalStorage.get(STORAGE_KEYS.room);
 const normalizedPersistedRoomCode = sanitizeRoomCodeCandidate(persistedRoomCode);
-const initialFlashMessage = hasMalformedRoomParam
-  ? "방 코드 링크 형식이 올바르지 않습니다. 새로 입장해서 시작해 주세요."
-  : "방을 만들거나 받은 코드로 입장하세요.";
+const initialFlashKey = hasMalformedRoomParam ? "gateway.malformedRoomLink" : "gateway.initialPrompt";
+const initialFlashMessage = t(initialFlashKey);
 // saveSessionMeta() then persisted those zeros, so every player who never opened the help
 // sliders has "0" / "0" stored. Both at exactly 0 is that bug's signature (the sliders are
 // separate and each defaults to 70), so restore the defaults once; muting stays on the
@@ -802,7 +830,7 @@ function pruneOfflineRuntimeRecoveredState() {
   clientState.reconnectPaused = false;
   clearReconnectCountdownTimer();
   hideOfflineBanner();
-  setFlashMessage("정적판은 오프라인 모드라 기존 멀티 세션 정보를 초기화했습니다.");
+  setFlashMessage(t("conn.staticSessionCleared"));
 }
 
 const CHAT_MAX_LENGTH = 140;
@@ -891,15 +919,26 @@ function botModeLabel(mode) {
   return key ? t(key) : t("bot.smart");
 }
 
+// Getters (like TEAM_LABELS below) so every read follows the active locale.
 const REMATCH_MODE_LABELS = {
-  all: "전원 동의",
-  host: "방장 시작",
+  get all() {
+    return t("host.rematchAll");
+  },
+  get host() {
+    return t("host.rematchHost");
+  },
 };
 
 const TEAM_SIZE_LABELS = {
-  1: "1대1",
-  2: "2대2",
-  3: "3대3",
+  get 1() {
+    return t("match.size.1");
+  },
+  get 2() {
+    return t("match.size.2");
+  },
+  get 3() {
+    return t("match.size.3");
+  },
 };
 
 // Getters so every read follows the active locale (EN mode used to show 루비 팀 / 코발트 팀).
@@ -912,12 +951,14 @@ const TEAM_LABELS = {
   },
 };
 
-function clearBotThinkingTimer() {
+// Stops the "생각 중 N초" ticker only. syncBotThinkingTimer() used to call the full clear below,
+// which also nulled the botThinkingSeatIndex the snapshot had just set — so the thinking timer,
+// the banner dots, body[data-ai="thinking"] and the thinking sound never appeared at all.
+function stopBotThinkingTicker() {
   if (clientState.botThinkingTickerId) {
     window.clearInterval(clientState.botThinkingTickerId);
     clientState.botThinkingTickerId = null;
   }
-  clientState.botThinkingSeatIndex = null;
   clientState.botThinkingObservedSeatIndex = null;
   clientState.botThinkingStartedAt = 0;
   if (refs.turnThinkingTimer) {
@@ -926,9 +967,14 @@ function clearBotThinkingTimer() {
   }
 }
 
+function clearBotThinkingTimer() {
+  stopBotThinkingTicker();
+  clientState.botThinkingSeatIndex = null;
+}
+
 function updateBotThinkingTimer() {
   if (!refs.turnThinkingTimer || clientState.botThinkingSeatIndex == null) {
-    clearBotThinkingTimer();
+    stopBotThinkingTicker();
     return;
   }
   const elapsedMs = Date.now() - (clientState.botThinkingStartedAt || Date.now());
@@ -945,7 +991,7 @@ function syncBotThinkingTimer(nextSeatIndex) {
   }
 
   if (clientState.botThinkingObservedSeatIndex !== currentSeat) {
-    clearBotThinkingTimer();
+    stopBotThinkingTicker();
     clientState.botThinkingObservedSeatIndex = currentSeat;
     clientState.botThinkingStartedAt = Date.now();
     updateBotThinkingTimer();
@@ -959,6 +1005,23 @@ if (clientState.lastName) {
   refs.createName.value = clientState.lastName;
   refs.joinName.value = clientState.lastName;
 }
+
+// index.html authors value="플레이어", the Korean default name. A field still holding a default
+// name ("플레이어" / "Player") follows the active locale, unless a custom name is saved (every
+// field then holds that name or one the player typed). Korean leaves a saved default name in
+// place, as before the English copy existed; English replaces a saved "플레이어".
+const DEFAULT_PLAYER_NAMES = new Set(LOCALES.map((locale) => catalog[locale]["player.defaultName"]));
+function syncDefaultPlayerNames() {
+  const savedName = clientState.lastName;
+  if (savedName && !DEFAULT_PLAYER_NAMES.has(savedName)) return;
+  for (const input of [refs.createName, refs.joinName]) {
+    const value = input?.value.trim();
+    if (!value || !DEFAULT_PLAYER_NAMES.has(value)) continue;
+    if (activeLocale() === "ko" && value === savedName) continue;
+    input.value = t("player.defaultName");
+  }
+}
+syncDefaultPlayerNames();
 if (clientState.roomCode) {
   refs.joinCode.value = clientState.roomCode;
 }
@@ -1100,7 +1163,7 @@ function normalizeSpectators(rawSpectators) {
     const source = asObject(entry) || {};
     return {
       connected: source.connected !== false,
-      name: trimText(source.name || `관전자${index + 1}`, 20) || `관전자${index + 1}`,
+      name: trimText(source.name || t("spectators.fallbackName", { n: index + 1 }), 20) || t("spectators.fallbackName", { n: index + 1 }),
       joinedAt: typeof source.joinedAt === "string" ? source.joinedAt : "",
     };
   });
@@ -1111,13 +1174,13 @@ function normalizeChatMessages(rawMessages) {
   return messages
     .map((entry, index) => {
       if (typeof entry === "string") {
-        return { author: `관전자${index + 1}`, text: entry.slice(0, CHAT_MAX_LENGTH) };
+        return { author: t("spectators.fallbackName", { n: index + 1 }), text: entry.slice(0, CHAT_MAX_LENGTH) };
       }
       if (!asObject(entry)) {
         return null;
       }
       return {
-        author: trimText(entry.author || `관전자${index + 1}`, 20) || "관전자",
+        author: trimText(entry.author || t("spectators.fallbackName", { n: index + 1 }), 20) || t("spectators.unnamed"),
         text: trimText(entry.text || "", CHAT_MAX_LENGTH),
       };
     })
@@ -1318,20 +1381,32 @@ function setFlashMessage(message) {
 // the home layout hides the flash line until a real message arrives. Presentation-only flag.
 // Boot-time prompts only: the initial gateway prompt and the static-host notice from
 // client/net-client.js (the home's "친구와 플레이" line already says the same thing).
-const IDLE_FLASH_MESSAGES = new Set([
-  initialFlashMessage,
-  "서버가 없는 정적 실행 환경입니다. 오프라인 솔로로 바로 플레이할 수 있습니다.",
-]);
+// Boot prompts are resolved per call: they were set in whichever locale was active.
+const IDLE_FLASH_KEYS = [initialFlashKey, "conn.staticHostNotice"];
+function isIdleFlashMessage(message) {
+  return message === initialFlashMessage || IDLE_FLASH_KEYS.some((key) => message === t(key));
+}
+
+// A locale toggle repaints a boot prompt that is still showing (it never went through render's
+// t() calls); any other flash keeps its text until the next message.
+function retranslateIdleFlash() {
+  const key = IDLE_FLASH_KEYS.find((candidate) => LOCALES.some((locale) => catalog[locale][candidate] === clientState.flashMessage));
+  if (key) {
+    clientState.flashMessage = t(key);
+  }
+}
 
 function syncFlashIdle() {
-  refs.flashMessage.dataset.idle = String(IDLE_FLASH_MESSAGES.has(clientState.flashMessage));
+  refs.flashMessage.dataset.idle = String(isIdleFlashMessage(clientState.flashMessage));
 }
 
 function updateSoundButton() {
   setToggleIcon(refs.soundToggleBtn, clientState.audioMuted ? "speakerOff" : "speaker");
   refs.soundToggleBtn.setAttribute("aria-pressed", String(!clientState.audioMuted));
-  refs.soundToggleBtn.setAttribute("aria-label", clientState.audioMuted ? "사운드 켜기" : "사운드 끄기");
-  refs.soundToggleBtn.title = clientState.audioMuted ? "사운드 켜기" : "사운드 끄기";
+  // A toggle with aria-pressed names the setting, not the action ("사운드 끄기" while pressed
+  // read as "sound off, on"), and it is translated like the theme switch.
+  refs.soundToggleBtn.setAttribute("aria-label", t("settings.sound"));
+  refs.soundToggleBtn.title = t("settings.sound");
 }
 
 function updateFeedbackControls() {
@@ -1354,7 +1429,7 @@ function updateFeedbackControls() {
     refs.hapticSupportNote.hidden = isSupported;
     refs.hapticSupportNote.textContent = isSupported
       ? ""
-      : "이 브라우저는 진동 API(vibrate)를 지원하지 않습니다.";
+      : t("help.hapticUnsupported");
   }
 }
 
@@ -1404,16 +1479,13 @@ function updateNotificationButton() {
   refs.notificationToggleBtn.hidden = !supported;
   refs.notificationToggleBtn.disabled = !supported || permission === "denied";
   refs.notificationToggleBtn.setAttribute("aria-pressed", String(active));
-  refs.notificationToggleBtn.setAttribute(
-    "aria-label",
-    active ? "내 차례 브라우저 알림 끄기" : "내 차례 브라우저 알림 켜기"
-  );
-  refs.notificationToggleBtn.title = active ? "내 차례 알림 끄기" : "내 차례 알림 켜기";
+  refs.notificationToggleBtn.setAttribute("aria-label", t("settings.notifications"));
+  refs.notificationToggleBtn.title = t("settings.notifications");
 }
 
 async function toggleTurnNotifications() {
   if (!notificationsSupported()) {
-    setFlashMessage("이 브라우저는 알림을 지원하지 않습니다.");
+    setFlashMessage(t("notify.unsupported"));
     updateNotificationButton();
     return;
   }
@@ -1421,7 +1493,7 @@ async function toggleTurnNotifications() {
   if (clientState.turnNotificationsEnabled && window.Notification.permission === "granted") {
     clientState.turnNotificationsEnabled = false;
     safeLocalStorage.set(STORAGE_KEYS.turnNotifications, "false");
-    setFlashMessage("내 차례 브라우저 알림을 껐습니다.");
+    setFlashMessage(t("notify.disabled"));
     updateNotificationButton();
     return;
   }
@@ -1429,7 +1501,7 @@ async function toggleTurnNotifications() {
   if (window.Notification.permission === "denied") {
     clientState.turnNotificationsEnabled = false;
     safeLocalStorage.set(STORAGE_KEYS.turnNotifications, "false");
-    setFlashMessage("브라우저 알림 권한이 차단되어 있습니다. 사이트 설정에서 권한을 허용해야 합니다.");
+    setFlashMessage(t("notify.blocked"));
     updateNotificationButton();
     return;
   }
@@ -1440,8 +1512,8 @@ async function toggleTurnNotifications() {
   safeLocalStorage.set(STORAGE_KEYS.turnNotifications, String(clientState.turnNotificationsEnabled));
   setFlashMessage(
     clientState.turnNotificationsEnabled
-      ? "내 차례가 되었을 때 브라우저 알림을 보냅니다."
-      : "알림 권한이 허용되지 않았습니다."
+      ? t("notify.enabled")
+      : t("notify.denied")
   );
   updateNotificationButton();
 }
@@ -1452,18 +1524,18 @@ function updateInstallButton() {
   const canInstall = canPrompt || canShowManualHelp;
   refs.installAppBtn.hidden = !canInstall;
   refs.installAppBtn.disabled = !canInstall;
-  refs.installAppBtn.title = canPrompt ? "앱 설치" : "홈 화면에 추가";
+  refs.installAppBtn.title = canPrompt ? t("topbar.install.title") : t("topbar.install.ios.title");
   refs.installAppBtn.setAttribute(
     "aria-label",
-    canPrompt ? "앱 설치" : "Safari 홈 화면 추가 방법 보기"
+    canPrompt ? t("topbar.install.aria") : t("topbar.install.ios.aria")
   );
 }
 
 async function installApp() {
   if (!clientState.deferredInstallPrompt) {
     if (IS_IOS && !clientState.appInstalled) {
-      setFlashMessage("iPhone/iPad는 Safari 공유 버튼 → 홈 화면에 추가로 설치하세요.");
-      announcePolite("Safari 공유 버튼에서 홈 화면에 추가를 선택하면 앱처럼 설치됩니다.");
+      setFlashMessage(t("install.iosHint"));
+      announcePolite(t("install.iosAnnounce"));
       render();
     }
     return;
@@ -1476,10 +1548,10 @@ async function installApp() {
   const choice = await promptEvent.userChoice.catch(() => null);
   if (choice?.outcome === "accepted") {
     clientState.appInstalled = true;
-    setFlashMessage("Sequence Arena를 설치했습니다.");
+    setFlashMessage(t("install.done"));
     playSound("sequence");
   } else {
-    setFlashMessage("앱 설치를 나중에 다시 진행할 수 있습니다.");
+    setFlashMessage(t("install.later"));
   }
   render();
 }
@@ -1531,11 +1603,11 @@ function isHost() {
 
 function updateHostSettingsControls() {
   const host = isHost() && !clientState.localMode;
-  refs.hostSettingsLabel.textContent = clientState.localMode ? "솔로" : host ? "방장" : "잠김";
+  refs.hostSettingsLabel.textContent = clientState.localMode ? t("turn.solo") : host ? t("host.label.host") : t("host.locked");
   updateTeamSizeButtons();
   refs.allowSpectatorsToggle.checked = clientState.allowSpectators !== false;
   refs.allowSpectatorsToggle.disabled = !host;
-  refs.spectatorModeLabel.textContent = clientState.allowSpectators === false ? "닫힘" : "열림";
+  refs.spectatorModeLabel.textContent = clientState.allowSpectators === false ? t("host.spectatorClosed") : t("host.spectatorOpen");
   refs.rematchModeLabel.textContent = REMATCH_MODE_LABELS[clientState.rematchMode] || REMATCH_MODE_LABELS.all;
   for (const button of refs.rematchModeButtons) {
     const isActive = button.dataset.rematchMode === clientState.rematchMode;
@@ -1547,7 +1619,7 @@ function updateHostSettingsControls() {
     refs.clearHistoryBtn.hidden = !host;
     refs.clearHistoryBtn.disabled = !host || !hasHistory;
     refs.clearHistoryBtn.setAttribute("aria-disabled", String(refs.clearHistoryBtn.disabled));
-    refs.clearHistoryBtn.textContent = hasHistory ? "경기 기록 지우기" : "경기 기록 없음";
+    refs.clearHistoryBtn.textContent = hasHistory ? t("history.clear") : t("history.clearNone");
   }
 }
 
@@ -1640,7 +1712,7 @@ function exitLocalSolo() {
 
 function setRoomSettings(settings) {
   if (!clientState.roomCode) {
-    setFlashMessage("방 설정을 바꾸려면 먼저 방에 입장하세요.");
+    setFlashMessage(t("host.settings.needRoom"));
     render();
     return;
   }
@@ -1656,14 +1728,14 @@ function clearMatchHistory() {
     return;
   }
   if (!isHost() || clientState.localMode) {
-    setFlashMessage("방장만 경기 기록을 초기화할 수 있습니다.");
+    setFlashMessage(t("history.clear.hostOnly"));
     return;
   }
   if (!clientState.matchHistory.length) {
-    setFlashMessage("삭제할 경기 기록이 없습니다.");
+    setFlashMessage(t("history.clear.empty"));
     return;
   }
-  const confirmed = window.confirm("해당 방의 경기 기록을 모두 삭제할까요?");
+  const confirmed = window.confirm(t("history.clear.confirm"));
   if (!confirmed) {
     return;
   }
@@ -1843,7 +1915,7 @@ function describeNewSequence(team) {
   if (!startCell || !endCell) {
     return "";
   }
-  return ` — ${startCell.label} 부터 ${endCell.label} 까지`;
+  return t("announce.sequenceRange", { from: startCell.label, to: endCell.label });
 }
 
 function resetMobileGameScroll() {
@@ -1881,8 +1953,8 @@ function playSnapshotSound(previous) {
     // this cycle to avoid the rAF-overwrite race).
     announcePolite(
       isFirstTurn
-        ? "게임이 시작되었습니다. 당신 차례입니다. 카드를 선택하세요."
-        : "게임이 시작되었습니다."
+        ? t("announce.gameStartedYourTurn")
+        : t("announce.gameStarted")
     );
   }
 
@@ -1892,7 +1964,7 @@ function playSnapshotSound(previous) {
 
   if (!previous.winner && clientState.game?.winner) {
     applyQueuedSoloDifficulty();
-    const winnerLabel = clientState.game.winner === "A" ? "루비 팀" : "코발트 팀";
+    const winnerLabel = TEAM_LABELS[clientState.game.winner === "A" ? "A" : "B"];
     // Determine whether THIS client's player belongs to the winning team so we can pick the
     // right side of the audio/haptic story. Spectators get the neutral victory fanfare so
     // they hear *something*; otherwise the match ends in silence on their end.
@@ -1910,7 +1982,7 @@ function playSnapshotSound(previous) {
       // Spectator path — winning team's fanfare without the heavy haptic.
       playSound("victory");
     }
-    announceAssertive(`${winnerLabel} 승리. 게임이 종료되었습니다.`);
+    announceAssertive(t("announce.gameOver", { team: winnerLabel }));
     return;
   }
 
@@ -1924,7 +1996,7 @@ function playSnapshotSound(previous) {
       registerSequenceCascade(newSeq.cells, "A");
     }
     announcePolite(
-      `루비 팀이 시퀀스를 완성했습니다${describeNewSequence("A")}. 현재 ${clientState.game.scores.A}/2.`
+      t("announce.sequence", { team: TEAM_LABELS.A, range: describeNewSequence("A"), score: clientState.game.scores.A })
     );
   }
   if (cobaltScored) {
@@ -1934,13 +2006,13 @@ function playSnapshotSound(previous) {
       registerSequenceCascade(newSeq.cells, "B");
     }
     announcePolite(
-      `코발트 팀이 시퀀스를 완성했습니다${describeNewSequence("B")}. 현재 ${clientState.game.scores.B}/2.`
+      t("announce.sequence", { team: TEAM_LABELS.B, range: describeNewSequence("B"), score: clientState.game.scores.B })
     );
   }
   if (!previous.isYourTurn && isYourTurn() && !startedNow) {
     // startedNow already folded the turn cue into the game-start announcement so we'd be
     // overwriting it via rAF if we fired again here for the same cycle.
-    announcePolite("당신 차례입니다. 카드를 선택하세요.");
+    announcePolite(t("announce.yourTurn"));
     // Turn-handoff feedback: a rising two-tone chime + medium haptic + a one-shot CSS
     // animation on the turn banner & board panel. Previously the only signal that the
     // player's turn had arrived was a polite SR announcement and a steady-state border
@@ -1983,9 +2055,12 @@ function playSnapshotSound(previous) {
   // row/col because Sequence's board reads by card label in the rules.
   if (lastMoveChanged && !scoreChanged && !startedNow && targetCellAfter) {
     const team = placedChip ? targetCellAfter.chip : previousChipAtTargetCell;
-    const teamName = team === "A" ? "루비" : "코발트";
-    const action = placedChip ? "위치에 칩을 놓았습니다" : "칩이 제거되었습니다";
-    announcePolite(`${teamName} 팀, ${targetCellAfter.label} ${action}.`);
+    announcePolite(
+      t(placedChip ? "announce.chipPlaced" : "announce.chipRemoved", {
+        team: TEAM_LABELS[team === "A" ? "A" : "B"],
+        cell: targetCellAfter.label,
+      })
+    );
   }
 
   if (confirmedJack) {
@@ -2019,7 +2094,7 @@ function maybeSendTurnNotification(previous) {
 
   const player = yourPlayer();
   const title = "Sequence Arena";
-  const body = player ? `${player.name}님 차례입니다. 보드에서 다음 수를 선택하세요.` : "내 차례입니다.";
+  const body = player ? t("notify.turnBody", { name: displayName(player.name) }) : t("notify.turnBodyAnon");
   new window.Notification(title, {
     body,
     icon: "./assets/icon.svg",
@@ -2229,7 +2304,7 @@ function applyRoomSnapshot(payload) {
 
   clientState.sessionId = source.yourSessionId || clientState.sessionId;
   if (source.systemMessage) {
-    setFlashMessage(source.systemMessage);
+    setFlashMessage(engineText(source.systemMessage));
   }
 
   saveSessionMeta();
@@ -2263,8 +2338,14 @@ function reconnectToSavedRoom() {
 function maybeAutoJoinSharedRoom() {
   const sharedRoomCode = sanitizeRoomCodeCandidate(urlRoomCode || "");
   const isSpectatorRole = resolveJoinRole() === "spectator";
-  const enteredJoinName = String(refs.joinName?.value || "").trim();
-  const enteredCreateName = String(refs.createName?.value || "").trim();
+  // Both name fields start out holding the default "플레이어" / "Player". That is not a name the
+  // visitor chose, so a first visit from an invite asks for one instead of joining under it.
+  const chosenName = (input) => {
+    const value = String(input?.value || "").trim();
+    return value && !DEFAULT_PLAYER_NAMES.has(value) ? value : "";
+  };
+  const enteredJoinName = chosenName(refs.joinName);
+  const enteredCreateName = chosenName(refs.createName);
   const storedName = safeLocalStorage.get(STORAGE_KEYS.name) || "";
   const hasStoredName = typeof storedName === "string" && storedName.trim().length > 0;
   const rawJoinName = enteredJoinName || enteredCreateName || (hasStoredName ? storedName : "");
@@ -2281,6 +2362,9 @@ function maybeAutoJoinSharedRoom() {
 
   if (!rawJoinName) {
     clientState.autoJoinAttempted = true;
+    // The visitor is not in the room yet. Keep the code in the join form only: left in the room
+    // state, it switches the screen to an empty lobby for that room and hides the join form.
+    clientState.roomCode = "";
     if (refs.joinName) {
       refs.joinName.value = "";
     }
@@ -2289,11 +2373,13 @@ function maybeAutoJoinSharedRoom() {
     }
     setFlashMessage(
       isSpectatorRole
-        ? `${sharedRoomCode} 방 관전으로 입장하려면 먼저 이름을 입력하세요.`
-        : `${sharedRoomCode} 방으로 입장하려면 먼저 이름을 입력하세요.`
+        ? t("join.auto.needNameSpectator", { code: sharedRoomCode })
+        : t("join.auto.needName", { code: sharedRoomCode })
     );
-    focusInviteJoinForm();
+    // Render first: the join form only becomes visible once the room state is cleared, and
+    // focusing it while hidden neither focuses nor scrolls it into view on a phone.
     render();
+    focusInviteJoinForm();
     return;
   }
 
@@ -2315,8 +2401,8 @@ function maybeAutoJoinSharedRoom() {
   });
   setFlashMessage(
     isSpectatorRole
-      ? `${sharedRoomCode} 방 관전 입장 시도 중입니다.`
-      : `${sharedRoomCode} 방으로 자동 입장 시도 중입니다.`
+      ? t("join.auto.joiningSpectator", { code: sharedRoomCode })
+      : t("join.auto.joining", { code: sharedRoomCode })
   );
   render();
 }
@@ -2460,21 +2546,21 @@ function handleCreateRoom(event) {
     dismissWelcome();
   }
   if (isOfflineOnlyRuntime()) {
-    setFlashMessage("현재 공개 URL은 오프라인 솔로로 바로 플레이할 수 있습니다.");
+    setFlashMessage(t("gateway.createRoom.staticFlash"));
     render();
     return;
   }
   // Refuse the click outright when the WS is not ready, so the user gets a clear hint
   // instead of clicking an apparently-active button that produces no result.
   if (!clientState.socketReady) {
-    setFlashMessage("서버 연결이 끊겼습니다. 잠시 후 자동으로 재연결됩니다.");
+    setFlashMessage(t("conn.lostReconnecting"));
     render();
     return;
   }
   const name = sanitizePlayerName(refs.createName?.value || "");
   if (!name) {
     if (refs.createNameHint) {
-      refs.createNameHint.textContent = CREATE_NAME_HINT_ERROR;
+      refs.createNameHint.textContent = t("gateway.nameHint.error");
     }
     refs.createName?.setAttribute("aria-invalid", "true");
     if (refs.createName && typeof refs.createName.focus === "function") {
@@ -2483,7 +2569,7 @@ function handleCreateRoom(event) {
         refs.createName.setSelectionRange(0, refs.createName.value.length);
       }
     }
-    setFlashMessage("방을 만들려면 이름을 입력하세요.");
+    setFlashMessage(t("gateway.createRoom.needNameFlash"));
     render();
     return;
   }
@@ -2491,7 +2577,7 @@ function handleCreateRoom(event) {
     refs.createName.removeAttribute("aria-invalid");
   }
   if (refs.createNameHint) {
-    refs.createNameHint.textContent = CREATE_NAME_HINT_DEFAULT;
+    refs.createNameHint.textContent = t("gateway.nameHint.length");
   }
   if (refs.createRoomBtn) {
     refs.createRoomBtn.disabled = true;
@@ -2581,7 +2667,7 @@ function handleQuickMatchClick() {
     return;
   }
   if (!clientState.socketReady) {
-    setFlashMessage("서버 연결이 끊겼습니다. 잠시 후 자동으로 재연결됩니다.");
+    setFlashMessage(t("conn.lostReconnecting"));
     render();
     return;
   }
@@ -2695,12 +2781,12 @@ function handleJoinRoom(event) {
     dismissWelcome();
   }
   if (isOfflineOnlyRuntime()) {
-    setFlashMessage("멀티플레이 방 입장은 WebSocket 서버가 켜진 주소에서 사용할 수 있습니다.");
+    setFlashMessage(t("gateway.joinRoom.staticFlash"));
     render();
     return;
   }
   if (!clientState.socketReady) {
-    setFlashMessage("서버 연결이 끊겼습니다. 잠시 후 자동으로 재연결됩니다.");
+    setFlashMessage(t("conn.lostReconnecting"));
     render();
     return;
   }
@@ -2716,7 +2802,7 @@ function handleJoinRoom(event) {
     if (!name && refs.joinName) {
       refs.joinName.setAttribute("aria-invalid", "true");
       if (refs.joinNameHint) {
-        refs.joinNameHint.textContent = JOIN_NAME_HINT_ERROR;
+        refs.joinNameHint.textContent = t("gateway.nameHint.error");
       }
       refs.joinName.focus();
       if (typeof refs.joinName.setSelectionRange === "function") {
@@ -2725,14 +2811,14 @@ function handleJoinRoom(event) {
     } else if (!roomCode && refs.joinCode) {
       refs.joinCode.setAttribute("aria-invalid", "true");
       if (refs.joinCodeHint) {
-        refs.joinCodeHint.textContent = JOIN_CODE_HINT_ERROR;
+        refs.joinCodeHint.textContent = t("join.codeHintError");
       }
       refs.joinCode.focus();
       if (typeof refs.joinCode.setSelectionRange === "function") {
         refs.joinCode.setSelectionRange(0, refs.joinCode.value.length);
       }
     }
-    setFlashMessage("이름과 방 코드를 모두 입력하세요.");
+    setFlashMessage(t("gateway.joinRoom.needBoth"));
     render();
     return;
   }
@@ -2747,7 +2833,7 @@ function handleJoinRoom(event) {
         refs.joinCode.setSelectionRange(0, refs.joinCode.value.length);
       }
     }
-    setFlashMessage("방 코드는 4~6자 영문/숫자여야 합니다.");
+    setFlashMessage(t("join.codeHintError"));
     render();
     return;
   }
@@ -2755,7 +2841,7 @@ function handleJoinRoom(event) {
     refs.joinName.removeAttribute("aria-invalid");
   }
   if (refs.joinNameHint) {
-    refs.joinNameHint.textContent = JOIN_NAME_HINT_DEFAULT;
+    refs.joinNameHint.textContent = t("gateway.nameHint");
   }
 
   if (refs.joinRoomBtn) {
@@ -2802,15 +2888,15 @@ function leaveCurrentRoom() {
   if (!canLeaveRoom()) {
     setFlashMessage(
       clientState.roomPhase === "playing"
-        ? "게임 진행 중에는 나가기 버튼을 사용할 수 없습니다. 게임이 끝난 뒤 시도해 주세요."
-        : "방을 먼저 입장해야 방 나가기가 가능합니다."
+        ? t("share.leave.playingFlash")
+        : t("share.leave.noRoomFlash")
     );
     return;
   }
   if (!clientState.roomCode) {
     return;
   }
-  const confirmed = window.confirm("현재 방을 나가서 다시 입장/재입장할 수 있도록 좌석을 비웁니다. 진행할까요?");
+  const confirmed = window.confirm(t("share.leave.confirm"));
   if (!confirmed) {
     return;
   }
@@ -2818,7 +2904,7 @@ function leaveCurrentRoom() {
     refs.leaveRoomBtn.disabled = true;
   }
   sendSocket({ type: "leave_room" });
-  setFlashMessage("방 나가기를 처리하고 있습니다.");
+  setFlashMessage(t("share.leave.pending"));
   playSound("tap");
   window.setTimeout(() => {
     if (!clientState.roomCode) {
@@ -2892,7 +2978,7 @@ async function writeToClipboard(text) {
 
 async function copyRoomLink(role = getInviteRole()) {
   if (!clientState.roomCode) {
-    setFlashMessage("복사할 방 코드가 아직 없습니다.");
+    setFlashMessage(t("share.noCodeYet"));
     render();
     return;
   }
@@ -2900,70 +2986,74 @@ async function copyRoomLink(role = getInviteRole()) {
   const isSpectatorInvite = role === "spectator";
   const ok = await writeToClipboard(buildInviteUrl(clientState.roomCode, role));
   if (ok) {
-    setFlashMessage(isSpectatorInvite ? `관전 전용 링크를 복사했습니다: ${clientState.roomCode}` : `초대 링크를 복사했습니다: ${clientState.roomCode}`);
+    setFlashMessage(
+      isSpectatorInvite
+        ? t("share.spectatorLinkCopied", { code: clientState.roomCode })
+        : t("share.inviteLinkCopied", { code: clientState.roomCode })
+    );
     flashCopiedButton(refs.copyRoomBtn);
     flashCopiedButton(refs.roomLinkPreview);
     flashCopiedButton(refs.shareRoomBtn);
     playSound("tap");
   } else {
-    setFlashMessage(`초대 링크 복사를 지원하지 않는 환경입니다. 방 코드 ${clientState.roomCode}를 직접 공유해 주세요.`);
+    setFlashMessage(t("share.inviteLinkUnsupported", { code: clientState.roomCode }));
   }
   render();
 }
 
 async function copySpectatorLink() {
   if (!clientState.roomCode) {
-    setFlashMessage("복사할 관전 링크가 아직 없습니다.");
+    setFlashMessage(t("share.noSpectatorLinkYet"));
     render();
     return;
   }
 
   const ok = await writeToClipboard(buildInviteUrl(clientState.roomCode, "spectator"));
   if (ok) {
-    setFlashMessage(`관전 전용 링크를 복사했습니다: ${clientState.roomCode}`);
+    setFlashMessage(t("share.spectatorLinkCopied", { code: clientState.roomCode }));
     flashCopiedButton(refs.copySpectatorLinkBtn);
     playSound("tap");
   } else {
-    setFlashMessage(`관전 링크 복사를 지원하지 않는 환경입니다. 방 코드 ${clientState.roomCode}를 공유해 주세요.`);
+    setFlashMessage(t("share.spectatorLinkUnsupported", { code: clientState.roomCode }));
   }
   render();
 }
 
 async function copyRoomCode(button = null) {
   if (!clientState.roomCode) {
-    setFlashMessage("복사할 방 코드가 아직 없습니다.");
+    setFlashMessage(t("share.noCodeYet"));
     render();
     return;
   }
 
   const ok = await writeToClipboard(clientState.roomCode);
   if (ok) {
-    setFlashMessage(`방 코드 ${clientState.roomCode}를 복사했습니다.`);
+    setFlashMessage(t("share.codeCopied", { code: clientState.roomCode }));
     flashCopiedButton(button || refs.copyCodeBtn);
     playSound("tap");
   } else {
-    setFlashMessage(`방 코드 ${clientState.roomCode} 복사를 지원하지 않는 환경입니다. 직접 적어주세요.`);
+    setFlashMessage(t("share.codeUnsupported", { code: clientState.roomCode }));
   }
   render();
 }
 
 async function shareRoom() {
   if (!clientState.roomCode) {
-    setFlashMessage("공유할 방이 아직 없습니다.");
+    setFlashMessage(t("share.noRoomYet"));
     render();
     return;
   }
 
   const sharePayload = {
-    title: "Sequence Arena 초대",
-    text: `방 코드 ${clientState.roomCode}로 들어오세요.`,
+    title: t("share.invite.title"),
+    text: t("share.invite.text", { code: clientState.roomCode }),
     url: buildInviteUrl(undefined, getInviteRole()),
   };
 
   if (navigator.share) {
     try {
       await navigator.share(sharePayload);
-      setFlashMessage(`공유 시트를 열었습니다: ${clientState.roomCode}`);
+      setFlashMessage(t("share.sheetOpened", { code: clientState.roomCode }));
       flashCopiedButton(refs.shareRoomBtn);
       playSound("tap");
       render();
@@ -3007,11 +3097,11 @@ function setSoundVolume(percent) {
   if (clientState.soundVolume === 0 && !clientState.audioMuted) {
     clientState.audioMuted = true;
     safeLocalStorage.set(STORAGE_KEYS.soundMuted, "true");
-    announcePolite("사운드를 껐습니다.");
+    announcePolite(t("settings.announce.soundOff"));
   } else if (clientState.soundVolume > 0 && clientState.audioMuted) {
     clientState.audioMuted = false;
     safeLocalStorage.set(STORAGE_KEYS.soundMuted, "false");
-    announcePolite("사운드를 켰습니다.");
+    announcePolite(t("settings.announce.soundOn"));
   }
   updateSoundButton();
   updateFeedbackControls();
@@ -3019,7 +3109,7 @@ function setSoundVolume(percent) {
 
 function toggleHaptics() {
   if (!isVibrationSupported()) {
-    setFlashMessage("이 브라우저는 진동 피드백을 지원하지 않습니다.");
+    setFlashMessage(t("settings.hapticsUnsupportedFlash"));
     updateHapticsButton();
     return;
   }
@@ -3034,7 +3124,7 @@ function toggleHaptics() {
   if (!clientState.hapticsMuted) {
     triggerHaptic([18]);
   }
-  announcePolite(clientState.hapticsMuted ? "진동 피드백을 껐습니다." : "진동 피드백을 켰습니다.");
+  announcePolite(clientState.hapticsMuted ? t("settings.announce.hapticsOff") : t("settings.announce.hapticsOn"));
 }
 
 function updateHapticsButton() {
@@ -3045,19 +3135,8 @@ function updateHapticsButton() {
   refs.hapticsToggleBtn.disabled = !supported;
   refs.hapticsToggleBtn.setAttribute("aria-disabled", String(!supported));
   refs.hapticsToggleBtn.setAttribute("aria-pressed", String(!muted));
-  refs.hapticsToggleBtn.setAttribute(
-    "aria-label",
-    muted
-      ? supported
-        ? "진동 피드백 켜기"
-        : "진동 피드백이 지원되지 않습니다"
-      : "진동 피드백 끄기"
-  );
-  refs.hapticsToggleBtn.title = muted
-    ? supported
-      ? "진동 켜기"
-      : "진동 피드백 미지원"
-    : "진동 끄기";
+  refs.hapticsToggleBtn.setAttribute("aria-label", supported ? t("settings.haptics") : t("settings.hapticsUnsupported"));
+  refs.hapticsToggleBtn.title = supported ? t("settings.haptics") : t("settings.hapticsUnsupportedShort");
 }
 
 function setHapticsIntensity(percent) {
@@ -3070,11 +3149,11 @@ function setHapticsIntensity(percent) {
   if (clientState.hapticsIntensity === 0 && !clientState.hapticsMuted) {
     clientState.hapticsMuted = true;
     safeLocalStorage.set(STORAGE_KEYS.hapticsMuted, "true");
-    announcePolite("진동 피드백을 껐습니다.");
+    announcePolite(t("settings.announce.hapticsOff"));
   } else if (clientState.hapticsIntensity > 0 && clientState.hapticsMuted) {
     clientState.hapticsMuted = false;
     safeLocalStorage.set(STORAGE_KEYS.hapticsMuted, "false");
-    announcePolite("진동 피드백을 켰습니다.");
+    announcePolite(t("settings.announce.hapticsOn"));
   }
   updateHapticsButton();
   updateFeedbackControls();
@@ -3116,21 +3195,21 @@ function showHint() {
   const explained = localSoloRuntime.suggestMoveExplained();
   const suggestion = explained ? explained.suggestion : null;
   if (!suggestion) {
-    setFlashMessage("지금은 추천할 수 있는 수가 없습니다.");
+    setFlashMessage(t("hint.none"));
     render();
     return;
   }
   clientState.selectedCardId = suggestion.cardId;
   computeSelectionState();
   const card = yourHand().find((entry) => entry.id === suggestion.cardId);
-  const cardLabel = card ? card.label : "추천 카드";
+  const cardLabel = card ? card.label : t("hint.fallbackCard");
   // The explanation is an i18n KEY resolved to the active locale — a read-only teaching line
   // shown next to the recommendation. Derived from real board facts by shared/analysis.js.
   const reason = explained && explained.explanation ? t(explained.explanation.ko) : "";
 
   if (suggestion.type === "discard_dead") {
-    setFlashMessage(`추천: ${cardLabel}는 지금 놓을 곳이 없어 버리는 게 좋아요.`);
-    announcePolite(`추천 수: ${cardLabel} 카드를 버리세요.`);
+    setFlashMessage(t("hint.discard", { card: cardLabel }));
+    announcePolite(t("hint.discardAnnounce", { card: cardLabel }));
     showHintCallout(t("hint.callout.discard", { card: cardLabel }), suggestion.cardId);
   } else {
     const targetIndex = clientState.legalTargets.indexOf(suggestion.targetCellId);
@@ -3138,15 +3217,40 @@ function showHint() {
       clientState.keyboardBoardIndex = targetIndex;
     }
     const cell = clientState.game?.board?.find((entry) => entry.id === suggestion.targetCellId);
-    const cellLabel = cell?.label || "추천 칸";
+    const cellLabel = cell?.label || t("hint.fallbackCell");
     const reasonSuffix = reason ? ` · ${reason}` : "";
-    setFlashMessage(`추천 수: ${cardLabel} → ${cellLabel} 칸${reasonSuffix}`);
-    announcePolite(`추천 수: ${cardLabel} 카드를 ${cellLabel} 칸에 놓으세요.${reasonSuffix}`);
+    setFlashMessage(t("hint.place", { card: cardLabel, cell: cellLabel, reason: reasonSuffix }));
+    announcePolite(t("hint.placeAnnounce", { card: cardLabel, cell: cellLabel, reason: reasonSuffix }));
     showHintCallout(t("hint.callout.place", { card: cardLabel, reason: reasonSuffix }), suggestion.cardId);
   }
   playSound("select");
   triggerHaptic([8]);
   render();
+}
+
+// The engine declares the winner only after the turn's discard and draw (finishTurnAfterDraw in
+// shared/game-core.js). When this move completed the winning sequence, take those two steps for
+// the player: the game then ends at once on every screen, instead of a 2:0 board that waits for
+// two more taps (and hangs if the winner closes the tab). Same messages the buttons send, so
+// rules, replays and the server are unchanged.
+let autoFinishKey = "";
+function maybeAutoFinishWinningTurn() {
+  const game = clientState.game;
+  const pending = clientState.pendingStep;
+  const me = yourPlayer();
+  if (!game || game.phase !== "playing" || !pending || !me || pending.seatIndex !== clientState.yourSeatIndex) return;
+  if ((game.scores?.[me.team] ?? 0) < REQUIRED_SEQUENCES) return;
+  const key = `${pending.type}:${pending.cardId ?? ""}:${game.discardCount ?? ""}:${game.deckCount ?? ""}`;
+  if (autoFinishKey === key) return;
+  autoFinishKey = key;
+  // The discard waits for the sequence cascade (SEQUENCE_CASCADE_MS) to play.
+  window.setTimeout(() => {
+    if (clientState.pendingStep?.type === "discard") {
+      discardToPile();
+    } else if (clientState.pendingStep?.type === "draw") {
+      drawFromDeck();
+    }
+  }, pending.type === "discard" ? 1100 : 300);
 }
 
 // The hint's explanation, floated just above the hand. The board toast cannot carry it: it is
@@ -3548,18 +3652,26 @@ function renderSeatCards() {
 
     const isThinking = seat.seatIndex === clientState.botThinkingSeatIndex;
     const statusClass = isThinking ? "thinking" : seat.isBot ? "bot" : seat.connected ? "online" : seat.occupied ? "offline" : "";
-    const statusLabel = isThinking ? "생각 중" : seat.isBot ? "자동 플레이" : seat.connected ? "온라인" : seat.occupied ? "오프라인" : "빈 좌석";
+    const statusLabel = isThinking
+      ? t("seat.thinking")
+      : seat.isBot
+        ? t("seat.bot")
+        : seat.connected
+          ? t("seat.online")
+          : seat.occupied
+            ? t("seat.offline")
+            : t("seat.empty");
 
     const title = document.createElement("div");
     title.className = "seat-title";
     const seatLabel = document.createElement("span");
-    seatLabel.textContent = `${seat.seatIndex + 1}번 좌석`;
+    seatLabel.textContent = t("seat.number", { n: seat.seatIndex + 1 });
     const teamLabelEl = document.createElement("span");
     teamLabelEl.textContent = teamName;
     title.append(seatLabel, teamLabelEl);
 
     const nameEl = document.createElement("strong");
-    nameEl.textContent = seat.name || "대기 중";
+    nameEl.textContent = displayName(seat.name) || t("status.waiting");
 
     const statusEl = document.createElement("span");
     statusEl.className = `seat-status ${statusClass}`;
@@ -3662,13 +3774,13 @@ function renderHand() {
   const hand = yourHand();
 
   if (!clientState.roomCode) {
-    refs.handContainer.appendChild(buildHandPlaceholder("card-hidden", "방 미접속", "먼저 방을 만들거나 입장하세요."));
+    refs.handContainer.appendChild(buildHandPlaceholder("card-hidden", t("turn.notInRoom"), t("hand.placeholder.noRoomBody")));
     return;
   }
 
   if (!clientState.game) {
     refs.handContainer.appendChild(
-      buildHandPlaceholder("card-hidden", "게임 대기", `${requiredPlayerCount()}명이 모두 입장하면 손패가 배분됩니다.`)
+      buildHandPlaceholder("card-hidden", t("hand.placeholder.waitingTitle"), t("hand.placeholder.waitingBody", { n: requiredPlayerCount() }))
     );
     return;
   }
@@ -3677,8 +3789,8 @@ function renderHand() {
     refs.handContainer.appendChild(
       buildHandPlaceholder(
         "card-hidden spectator-hand",
-        "관전 모드",
-        "플레이어 손패는 비공개이며 보드와 로그만 실시간으로 볼 수 있습니다."
+        t("hand.placeholder.spectatorTitle"),
+        t("hand.placeholder.spectatorBody")
       )
     );
     return;
@@ -3686,7 +3798,7 @@ function renderHand() {
 
   if (hand.length === 0) {
     refs.handContainer.appendChild(
-      buildHandPlaceholder("card-hidden", "손패 없음", "당신 좌석의 패 정보가 아직 준비되지 않았습니다.")
+      buildHandPlaceholder("card-hidden", t("hand.placeholder.emptyTitle"), t("hand.placeholder.emptyBody"))
     );
     return;
   }
@@ -3765,27 +3877,32 @@ function buildCardLabel(className, text) {
   return span;
 }
 
+// BCP 47 tag for Intl formatting in the active locale (Korean keeps its exact ko-KR output).
+function intlLocale() {
+  return activeLocale() === "en" ? "en-US" : "ko-KR";
+}
+
 function formatHistoryTime(value) {
   if (!value) {
-    return "방금";
+    return t("history.justNow");
   }
   try {
-    return new Intl.DateTimeFormat("ko-KR", {
+    return new Intl.DateTimeFormat(intlLocale(), {
       hour: "2-digit",
       minute: "2-digit",
     }).format(new Date(value));
   } catch {
-    return "방금";
+    return t("history.justNow");
   }
 }
 
 function formatMatchDuration(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return "";
   const totalSeconds = Math.max(1, Math.round(ms / 1000));
-  if (totalSeconds < 60) return `${totalSeconds}초`;
+  if (totalSeconds < 60) return t("time.seconds", { s: totalSeconds });
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
-  return seconds > 0 ? `${minutes}분 ${seconds}초` : `${minutes}분`;
+  return seconds > 0 ? t("time.minutesSeconds", { m: minutes, s: seconds }) : t("time.minutes", { m: minutes });
 }
 
 // ---- 가이드 플레이(튜토리얼) 컨트롤러 ----
@@ -3815,26 +3932,31 @@ function applyTutorialSpotlight(targetKey) {
   }
 }
 
+// Paints the coach bubble for one step; also called by applyLocale() for the active step.
+function renderTutorialStep(step, index) {
+  if (!refs.tutorialBubble) return;
+  refs.tutorialBubble.hidden = false;
+  if (refs.tutorialStepKicker) {
+    refs.tutorialStepKicker.textContent = `${index + 1} / ${TUTORIAL_STEPS.length}`;
+  }
+  if (refs.tutorialTitle) {
+    refs.tutorialTitle.textContent = step.title;
+  }
+  if (refs.tutorialBody) {
+    refs.tutorialBody.textContent = step.body;
+  }
+  if (refs.tutorialNextBtn) {
+    // State-gated steps advance from real play; showing 다음 there would let players
+    // click past the action they are being taught.
+    refs.tutorialNextBtn.hidden = step.advance !== "manual";
+    refs.tutorialNextBtn.textContent = index === TUTORIAL_STEPS.length - 1 ? t("tutorial.finish") : t("tutorial.next");
+  }
+  applyTutorialSpotlight(step.spotlight);
+}
+
 const tutorialMachine = createTutorialMachine({
   onStepChange(step, index) {
-    if (!refs.tutorialBubble) return;
-    refs.tutorialBubble.hidden = false;
-    if (refs.tutorialStepKicker) {
-      refs.tutorialStepKicker.textContent = `${index + 1} / ${TUTORIAL_STEPS.length}`;
-    }
-    if (refs.tutorialTitle) {
-      refs.tutorialTitle.textContent = step.title;
-    }
-    if (refs.tutorialBody) {
-      refs.tutorialBody.textContent = step.body;
-    }
-    if (refs.tutorialNextBtn) {
-      // State-gated steps advance from real play; showing 다음 there would let players
-      // click past the action they are being taught.
-      refs.tutorialNextBtn.hidden = step.advance !== "manual";
-      refs.tutorialNextBtn.textContent = index === TUTORIAL_STEPS.length - 1 ? "튜토리얼 마치기" : "다음";
-    }
-    applyTutorialSpotlight(step.spotlight);
+    renderTutorialStep(step, index);
   },
   onComplete(reason) {
     if (refs.tutorialBubble) {
@@ -3845,8 +3967,8 @@ const tutorialMachine = createTutorialMachine({
     updateTutorialEntryPoints();
     setFlashMessage(
       reason === "skipped"
-        ? "안내를 건너뛰었습니다. 이 연습 게임은 자유롭게 이어가도 되고, 새 게임을 시작해도 됩니다."
-        : "가이드 플레이 완료! 이어서 시퀀스 2개를 완성해 보세요. 이 연습 게임은 전적에 기록되지 않습니다."
+        ? t("tutorial.skippedFlash")
+        : t("tutorial.completedFlash")
     );
     render();
   },
@@ -3859,8 +3981,8 @@ function isTutorialDone() {
 function updateTutorialEntryPoints() {
   if (refs.welcomeTutorialBtn) {
     refs.welcomeTutorialBtn.title = isTutorialDone()
-      ? "안내를 따라 진행하는 연습 게임을 다시 봅니다."
-      : "처음이라면 추천! 안내를 따라 첫 턴을 배우는 연습 게임입니다.";
+      ? t("home.guide.titleDone")
+      : t("home.guide.title");
   }
 }
 
@@ -3922,8 +4044,8 @@ function maybeRecordLocalSoloResult() {
     dailyStreakForProgression = streak.current;
     announcePolite(
       won
-        ? `오늘의 챌린지 #${latest.daily.number} 승리가 기록되었습니다. 현재 ${streak.current}일 연속 달성입니다.`
-        : `오늘의 챌린지 #${latest.daily.number} 결과가 기록되었습니다. 같은 퍼즐로 다시 도전할 수 있습니다.`
+        ? t("daily.recorded.won", { n: latest.daily.number, streak: streak.current })
+        : t("daily.recorded.done", { n: latest.daily.number })
     );
   }
   // Progression spine: every non-tutorial local finish feeds the offline rating/xp/level +
@@ -3985,6 +4107,8 @@ function recordSoloModeResult(latest, won, difficulty) {
       }
       pendingModeShare = {
         kind: "puzzle",
+        packId: puzzle.packId,
+        puzzleId: puzzle.id,
         packKo: packLabel(puzzle.packId, "ko"),
         puzzleKo: t(`puzzle.name.${puzzle.id}`),
         stars: scored.stars,
@@ -4197,6 +4321,57 @@ function showProgressionToast(message) {
   }, 4200);
 }
 
+// English variants of the pure Korean share builders in shared/daily.js and shared/progression.js
+// (their node tests assert the Korean copy, so the builders stay Korean). Same line structure;
+// Korean mode still calls the shared builders directly.
+function formatShareDuration(durationMs) {
+  const totalSeconds = Math.max(0, Math.round(Number(durationMs) / 1000) || 0);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes === 0) return t("time.seconds", { s: seconds });
+  if (seconds === 0) return t("time.minutes", { m: minutes });
+  return t("time.minutesSeconds", { m: minutes, s: seconds });
+}
+
+function composeDailyShareText(options) {
+  if (activeLocale() !== "en") return formatDailyShareText(options);
+  const { number, won, durationMs, streakCurrent = 0, url = "" } = options;
+  const result = won ? t("share.daily.won") : t("share.daily.lost");
+  const lines = [t("share.daily.headline", { n: number, result, duration: formatShareDuration(durationMs) })];
+  if (won && streakCurrent > 1) lines.push(t("share.daily.streak", { n: streakCurrent }));
+  if (url) lines.push(url);
+  return lines.join("\n");
+}
+
+function composeWeeklyShareText(options) {
+  if (activeLocale() !== "en") return formatWeeklyShareText(options);
+  const { weekKey, wins = 0, played = 0, weekStreak = 0, bestDurationMs = 0, url = "" } = options;
+  const lines = [t("share.weekly.headline", { week: weekKey, wins, played })];
+  if (weekStreak > 1) lines.push(t("share.weekly.streak", { n: weekStreak }));
+  if (wins > 0 && bestDurationMs > 0) lines.push(t("share.weekly.best", { duration: formatShareDuration(bestDurationMs) }));
+  if (url) lines.push(url);
+  return lines.join("\n");
+}
+
+function composeProgressionShareText(options) {
+  if (activeLocale() !== "en") return formatProgressionShareText(options);
+  const { level = 1, rating = 0, wins = 0, games = 0, url = "" } = options;
+  const lines = [t("share.progression.headline", { level, rating })];
+  if (games > 0) lines.push(t("share.progression.record", { wins, games }));
+  if (url) lines.push(url);
+  return lines.join("\n");
+}
+
+function composeMetaProfileShareText(options) {
+  if (activeLocale() !== "en") return formatMetaProfileShareText(options);
+  const { level = 1, rating = 0, rankTitleKo = "", dailyStreakCurrent = 0, achievementsUnlocked = 0, achievementsTotal = 0, url = "" } = options;
+  const lines = [t("share.profile.headline", { level, rank: rankTitleKo ? ` · ${rankTitleKo}` : "", rating })];
+  if (dailyStreakCurrent > 0) lines.push(t("share.profile.streak", { n: dailyStreakCurrent }));
+  if (achievementsTotal > 0) lines.push(t("share.profile.achievements", { unlocked: achievementsUnlocked, total: achievementsTotal }));
+  if (url) lines.push(url);
+  return lines.join("\n");
+}
+
 // Compose + copy the mode-specific ko/en share text for the just-finished solo-mode game. The
 // pure ko builders live in shared/solo-modes.js; the en variants are composed here via i18n so
 // the module stays a node-testable ko-first builder. SAST-clean (no DOM-string sinks).
@@ -4208,7 +4383,7 @@ async function shareModeResult() {
   if (activeLocale() === "en") {
     if (share.kind === "puzzle") {
       const stars = "★".repeat(share.stars) + "☆".repeat(3 - share.stars);
-      text = `Sequence Arena puzzle · ${share.packKo} · ${share.puzzleKo}\n${stars} · ${share.moveCount} moves (par ${share.par})\n${url}`;
+      text = `Sequence Arena puzzle · ${t(`pack.name.${share.packId}`)} · ${t(`puzzle.name.${share.puzzleId}`)}\n${stars} · ${share.moveCount} moves (par ${share.par})\n${url}`;
     } else if (share.kind === "gauntlet") {
       text = `Sequence Arena Gauntlet · cleared ${share.cleared}/${share.total} stages\n${url}`;
     } else if (share.kind === "survival") {
@@ -4246,14 +4421,14 @@ async function shareDailyResult() {
   if (!daily) return;
   const entry = dailyResultsCache[daily.dateKey];
   if (!entry) {
-    setFlashMessage("오늘의 챌린지를 끝까지 플레이하면 결과를 공유할 수 있습니다.");
+    setFlashMessage(t("daily.shareUnavailable"));
     render();
     return;
   }
   // Streak is computed against the challenge's own date so a result shared just after
   // local midnight still describes the day it was earned.
   const streak = computeDailyStreak(dailyResultsCache, daily.dateKey);
-  const text = formatDailyShareText({
+  const text = composeDailyShareText({
     number: daily.number,
     won: entry.won,
     durationMs: entry.durationMs,
@@ -4277,15 +4452,15 @@ function renderDailySurfaces() {
   const number = dailyChallengeNumber(todayKey);
   const todayEntry = dailyResultsCache[todayKey] || null;
   const streak = computeDailyStreak(dailyResultsCache, todayKey);
-  const dailyLabel = todayEntry ? `오늘의 챌린지 #${number} ✅ 재도전` : `오늘의 챌린지 #${number}`;
+  const dailyLabel = todayEntry ? t("home.daily.retryLabel", { n: number }) : t("home.daily.label", { n: number });
   const dailyTitle = todayEntry
-    ? `오늘 기록: ${todayEntry.won ? "승리" : "패배"} · 같은 퍼즐로 다시 도전할 수 있습니다 (기록은 첫 판 기준)`
-    : "매일 모두에게 같은 보드·같은 손패가 주어지는 시드 퍼즐. 봇은 SMART 고정.";
+    ? t("home.daily.todayTitle", { result: todayEntry.won ? t("home.daily.resultWon") : t("home.daily.resultLost") })
+    : t("home.daily.title");
   if (refs.dailyChallengeBtn) {
     // The home entry card keeps its icon/description; only the title span carries the label.
     (refs.dailyChallengeLabel || refs.dailyChallengeBtn).textContent = dailyLabel;
     refs.dailyChallengeBtn.title = dailyTitle;
-    refs.dailyChallengeBtn.setAttribute("aria-label", `${dailyLabel} 시작`);
+    refs.dailyChallengeBtn.setAttribute("aria-label", t("home.daily.startAria", { label: dailyLabel }));
   }
   if (refs.homeDailyStreak) {
     refs.homeDailyStreak.hidden = streak.current <= 0;
@@ -4294,12 +4469,12 @@ function renderDailySurfaces() {
   if (refs.soloStatsStrip) {
     const parts = [];
     if (streak.current > 0) {
-      parts.push(`🔥 데일리 ${streak.current}일 연속`);
+      parts.push(t("stats.strip.dailyStreak", { n: streak.current }));
     } else if (streak.best > 0) {
-      parts.push(`데일리 최고 기록 ${streak.best}일 연속`);
+      parts.push(t("stats.strip.bestStreak", { n: streak.best }));
     }
     if (soloStatsCache.games > 0) {
-      parts.push(`솔로 전적 ${soloStatsCache.wins}승 ${soloStatsCache.games - soloStatsCache.wins}패`);
+      parts.push(t("stats.strip.soloRecord", { wins: soloStatsCache.wins, losses: soloStatsCache.games - soloStatsCache.wins }));
     }
     refs.soloStatsStrip.hidden = parts.length === 0;
     refs.soloStatsStrip.textContent = parts.join(" · ");
@@ -4308,7 +4483,7 @@ function renderDailySurfaces() {
     const active = clientState.localMode && clientState.dailyChallenge;
     refs.dailyBadge.hidden = !active;
     if (active) {
-      refs.dailyBadge.textContent = `데일리 챌린지 #${clientState.dailyChallenge.number}`;
+      refs.dailyBadge.textContent = t("daily.badge", { n: clientState.dailyChallenge.number });
     }
   }
   renderHomeMetaCard();
@@ -4442,7 +4617,7 @@ function buildEmptyState(tagName, className, icon, title, body, action = null) {
           try {
             void Promise.resolve(currentAction.onAction(actionButton));
           } catch {
-            setFlashMessage("실행할 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
+            setFlashMessage(t("common.actionFailed"));
             render();
           }
         });
@@ -4466,8 +4641,8 @@ function renderHistory() {
   const rubyRate = total ? Math.round((rubyWins / total) * 100) : 0;
   const cobaltRate = total ? Math.round((cobaltWins / total) * 100) : 0;
   const keepPolicyLabel = isSoloContext()
-    ? `솔로 기록 보존: 최근 ${maxMatchHistory}경기`
-    : `방 기록 보존: 완료된 경기 최신 ${maxMatchHistory}경기까지`
+    ? t("history.policy.solo", { n: maxMatchHistory })
+    : t("history.policy.room", { n: maxMatchHistory })
 
   if (refs.historyPolicy) {
     refs.historyPolicy.textContent = keepPolicyLabel;
@@ -4479,36 +4654,36 @@ function renderHistory() {
     const soloHintContext = isSoloContext();
     const historyAction = soloHintContext
       ? {
-          label: "바로 솔로 시작",
-          title: "오프라인에서 바로 솔로 게임을 시작합니다.",
+          label: t("history.empty.action"),
+          title: t("history.empty.actionTitle"),
           onAction: () => startOfflineSolo(),
         }
       : clientState.roomCode
         ? {
-            label: "승리 규칙 보기",
-            title: "승리 조건과 규칙을 확인해 다음 액션을 이해하세요.",
+            label: t("history.empty.rulesAction"),
+            title: t("history.empty.rulesActionTitle"),
             onAction: () => openHelpModal(),
           }
         : {
-            label: "방 입장하기",
-            title: "방을 만들거나 코드로 입장하면 기록이 쌓이기 시작합니다.",
+            label: t("history.empty.joinAction"),
+            title: t("history.empty.joinActionTitle"),
             onAction: () => {
               focusGatewayPrimaryInput();
             },
           };
     refs.historySummary.append(
-      buildHistoryStat("최근", "0경기"),
-      buildHistoryStat("승률", "대기 중"),
-      buildHistoryStat("흐름", "첫 판 전")
+      buildHistoryStat(t("history.stat.recent"), formatGameCount(0)),
+      buildHistoryStat(t("history.stat.winRate"), t("status.waiting")),
+      buildHistoryStat(t("history.stat.flow"), t("history.value.beforeFirst"))
     );
-    refs.historySummary.setAttribute("aria-label", "아직 완료된 경기 기록이 없습니다.");
+    refs.historySummary.setAttribute("aria-label", t("history.summary.emptyAria"));
     refs.historyList.appendChild(
       buildEmptyState(
         "li",
         "history-empty",
         "★",
-        "완료된 경기 없음",
-        "첫 경기가 끝나면 승리 팀, 점수, 소요 시간이 여기에 남습니다.",
+        t("history.empty.title"),
+        t("history.empty.body"),
         historyAction
       )
     );
@@ -4518,17 +4693,17 @@ function renderHistory() {
   const streak = getHistoryStreak(clientState.matchHistory);
   const streakLabel =
     streak.count >= 2 && streak.winner
-      ? t("history.streak", { team: TEAM_LABELS[streak.winner] || "승리 팀", count: streak.count })
-      : "접전";
+      ? t("history.streak", { team: TEAM_LABELS[streak.winner] || t("history.winningTeam"), count: streak.count })
+      : t("history.value.close");
   refs.historySummary.append(
-    buildHistoryStat("최근", `${total}경기`),
-    buildHistoryStat("루비", `${rubyRate}%`, "ruby"),
-    buildHistoryStat("코발트", `${cobaltRate}%`, "cobalt"),
-    buildHistoryStat("흐름", streakLabel, streak.winner === "A" ? "ruby" : streak.winner === "B" ? "cobalt" : "")
+    buildHistoryStat(t("history.stat.recent"), formatGameCount(total)),
+    buildHistoryStat(t("history.stat.ruby"), `${rubyRate}%`, "ruby"),
+    buildHistoryStat(t("history.stat.cobalt"), `${cobaltRate}%`, "cobalt"),
+    buildHistoryStat(t("history.stat.flow"), streakLabel, streak.winner === "A" ? "ruby" : streak.winner === "B" ? "cobalt" : "")
   );
   refs.historySummary.setAttribute(
     "aria-label",
-    `최근 ${total}경기, 루비 ${rubyRate}퍼센트, 코발트 ${cobaltRate}퍼센트, ${streakLabel}`
+    t("history.summary.aria", { total, ruby: rubyRate, cobalt: cobaltRate, streak: streakLabel })
   );
 
   for (const [index, record] of visibleHistory.entries()) {
@@ -4538,7 +4713,9 @@ function renderHistory() {
     const head = document.createElement("div");
     head.className = "history-item-head";
     const headline = document.createElement("strong");
-    headline.textContent = t("victory.winner", { team: TEAM_LABELS[record.winner] || record.winnerName || "승리 팀" });
+    headline.textContent = t("victory.winner", {
+      team: TEAM_LABELS[record.winner] || engineText(record.winnerName) || t("history.winningTeam"),
+    });
     const score = document.createElement("span");
     score.className = "history-score";
     score.textContent = `${record.scores?.A ?? 0} : ${record.scores?.B ?? 0}`;
@@ -4553,15 +4730,15 @@ function renderHistory() {
           ? t("history.offlineSolo", { mode: botModeLabel(record.botDifficulty) })
           : t("history.multiplayer");
     meta.append(
-      buildHistoryMeta(index === 0 ? "최근 경기" : `#${record.matchNumber}`, index === 0 ? "latest" : ""),
+      buildHistoryMeta(index === 0 ? t("history.meta.latest") : `#${record.matchNumber}`, index === 0 ? "latest" : ""),
       buildHistoryMeta(formatHistoryTime(record.finishedAt)),
       buildHistoryMeta(mode)
     );
     if (record.daily) {
-      meta.appendChild(buildHistoryMeta(`데일리 #${record.daily.number}`, "daily"));
+      meta.appendChild(buildHistoryMeta(t("history.meta.daily", { n: record.daily.number }), "daily"));
     }
     if (record.tutorial) {
-      meta.appendChild(buildHistoryMeta("가이드 플레이 · 전적 제외"));
+      meta.appendChild(buildHistoryMeta(t("history.meta.tutorial")));
     }
     const duration = formatMatchDuration(record.durationMs);
     if (duration) {
@@ -4575,7 +4752,7 @@ function renderHistory() {
   if (total > HISTORY_RENDER_LIMIT) {
     const trimNotice = document.createElement("li");
     trimNotice.className = "history-trim-notice";
-    trimNotice.textContent = `총 ${total}경기 중 최근 ${Math.min(total, visibleCount)}개만 표시됩니다 · 보존 정책: 최대 ${maxMatchHistory}경기`;
+    trimNotice.textContent = t("history.trimNotice", { total, shown: Math.min(total, visibleCount), max: maxMatchHistory });
     refs.historyList.appendChild(trimNotice);
   }
 }
@@ -4584,10 +4761,13 @@ function renderSpectators() {
   refs.spectatorList.replaceChildren();
   refs.spectatorSummary.textContent =
     clientState.spectatorCount > 0
-      ? `${clientState.spectatorCount}명 관전 중 · ${clientState.allowSpectators ? "입장 열림" : "입장 닫힘"}`
+      ? t("spectators.summary.count", {
+          n: clientState.spectatorCount,
+          state: clientState.allowSpectators ? t("spectators.summary.entryOpen") : t("spectators.summary.entryClosed"),
+        })
       : clientState.allowSpectators
-        ? "현재 관전자 없음"
-        : "관전 입장 닫힘";
+        ? t("spectators.summary.none")
+        : t("spectators.empty.closed");
 
   if (clientState.spectators.length === 0) {
     const spectatorCount = occupiedSeatCount();
@@ -4595,22 +4775,22 @@ function renderSpectators() {
     const spectatorAction =
       !clientState.allowSpectators || !canCopySpectatorInvite
         ? {
-            label: isHost() ? "관전 입장 열기" : "관전 입장 닫힘",
+            label: isHost() ? t("spectators.empty.open") : t("spectators.empty.closed"),
             disabled: !isHost() || !canCopySpectatorInvite,
             title: isHost()
-              ? "관전 입장을 다시 열어 관전자를 받을 수 있습니다."
-              : "방장만 관전 입장을 열 수 있습니다.",
+              ? t("spectators.empty.openTitle")
+              : t("spectators.empty.hostOnly"),
             onAction: async () => {
               if (!isHost()) {
-                setFlashMessage("방장만 관전 입장을 열 수 있습니다.");
+                setFlashMessage(t("spectators.empty.hostOnly"));
                 return;
               }
               setRoomSettings({ allowSpectators: true });
             },
           }
         : {
-            label: "관전 링크 복사",
-            title: `${clientState.roomCode} 방 관전 링크를 복사합니다`,
+            label: t("spectators.empty.copyLink"),
+            title: t("spectators.empty.copyLinkTitle", { code: clientState.roomCode }),
             disabled: !clientState.roomCode || clientState.localMode || !clientState.allowSpectators,
             onAction: async () => {
               await copySpectatorLink();
@@ -4622,18 +4802,18 @@ function renderSpectators() {
             "div",
             "spectator-empty",
             "◎",
-            "관전자 없음",
+            t("spectators.empty.noneTitle"),
             spectatorCount >= (displayRequiredPlayerCount() || 6)
-              ? "관전 링크를 공유하면 친구도 실시간으로 보드를 볼 수 있습니다."
-              : "방 인원이 더 들어오면 관전자도 동시에 볼 수 있습니다.",
+              ? t("spectators.empty.shareBody")
+              : t("spectators.empty.waitBody"),
             spectatorAction
           )
         : buildEmptyState(
             "div",
             "spectator-empty",
             "×",
-            "관전 입장 닫힘",
-            "방장 설정에서 관전 입장을 다시 열면 친구가 즉시 볼 수 있습니다.",
+            t("spectators.empty.closed"),
+            t("spectators.empty.closedBody"),
             spectatorAction
           )
     );
@@ -4645,11 +4825,14 @@ function renderSpectators() {
     item.className = `spectator-item ${spectator.connected ? "online" : "offline"}`;
 
     const name = document.createElement("strong");
-    name.textContent = spectator.name || "관전자";
+    name.textContent = spectator.name || t("spectators.unnamed");
 
     const meta = document.createElement("span");
     meta.className = "spectator-meta";
-    meta.textContent = `${spectator.connected ? "온라인" : "오프라인"} · 입장 ${formatHistoryTime(spectator.joinedAt)}`;
+    meta.textContent = t("spectators.meta", {
+      status: spectator.connected ? t("seat.online") : t("seat.offline"),
+      time: formatHistoryTime(spectator.joinedAt),
+    });
 
     item.append(name, meta);
     refs.spectatorList.appendChild(item);
@@ -4664,8 +4847,8 @@ function renderChat() {
     const chatOfflineContext = isSoloContext();
     const chatAction = clientState.roomCode && !clientState.localMode
       ? {
-          label: "첫 메시지 쓰기",
-          title: "채팅 입력창으로 이동해 첫 메시지를 남겨보세요.",
+          label: t("chat.empty.writeFirst"),
+          title: t("chat.empty.writeFirstTitle"),
           onAction: () => {
             if (!refs.chatInput) return;
             refs.chatInput.focus();
@@ -4673,11 +4856,11 @@ function renderChat() {
           },
         }
       : {
-          label: chatOfflineContext ? "채팅은 멀티에서만 가능" : "방 입장하기",
+          label: chatOfflineContext ? t("chat.empty.soloAction") : t("chat.empty.joinAction"),
           disabled: chatOfflineContext || !hasGateway,
           title: chatOfflineContext
-            ? "솔로 진행 중에는 채팅이 비활성입니다."
-            : "방에 입장하면 채팅이 활성화됩니다.",
+            ? t("chat.empty.soloActionTitle")
+            : t("chat.empty.joinActionTitle"),
           onAction: () => {
             if (chatOfflineContext || !hasGateway) {
               return;
@@ -4690,8 +4873,8 @@ function renderChat() {
         "div",
         "chat-empty",
         "!",
-        "첫 메시지 대기 중",
-        "이모지나 짧은 응원으로 같은 방 사람들과 흐름을 공유하세요.",
+        t("chat.empty.title"),
+        t("chat.empty.body"),
         chatAction
       )
     );
@@ -4701,7 +4884,7 @@ function renderChat() {
     const item = document.createElement("p");
     item.className = "chat-line";
     const author = document.createElement("strong");
-    author.textContent = `${entry.author || "익명"}:`;
+    author.textContent = `${entry.author || t("chat.anonymous")}:`;
     const text = document.createElement("span");
     text.textContent = entry.text || "";
     item.append(author, text);
@@ -4768,7 +4951,7 @@ function updateChatUi() {
   refs.chatCharCount.textContent = `${length} / ${CHAT_MAX_LENGTH}`;
   refs.chatSendBtn.disabled = !hasRoom || !hasText || cooldownMs > 0;
   if (!hasRoom) {
-    setChatFeedback("채팅은 멀티 방에서만 가능합니다.", "info");
+    setChatFeedback(t("chat.feedback.soloOnly"), "info");
   } else if (hasText) {
     setChatFeedback("", "hidden");
   }
@@ -4856,8 +5039,8 @@ function renderStatus() {
   }
   if (refs.gatewaySubtitle) {
     refs.gatewaySubtitle.textContent = offlineOnlyRuntime
-      ? "바로 솔로 플레이하세요."
-      : "방을 만들거나 받은 코드로 입장하세요. 같은 브라우저에서는 좌석이 복구됩니다.";
+      ? t("gateway.subtitle.static")
+      : t("gateway.subtitle");
   }
   if (refs.createRoomBtn) {
     if (offlineOnlyRuntime) {
@@ -4867,8 +5050,8 @@ function renderStatus() {
       refs.createRoomBtn.disabled = false;
       delete refs.createRoomBtn.dataset.staticDisabled;
     }
-    refs.createRoomBtn.textContent = offlineOnlyRuntime ? "멀티 서버 필요" : "방 만들기";
-    refs.createRoomBtn.title = offlineOnlyRuntime ? "현재 공개 URL은 오프라인 솔로 전용입니다." : "새 멀티플레이 방 만들기";
+    refs.createRoomBtn.textContent = offlineOnlyRuntime ? t("gateway.needServer") : t("gateway.createRoom");
+    refs.createRoomBtn.title = offlineOnlyRuntime ? t("gateway.createRoom.staticTitle") : t("gateway.createRoom.title");
   }
   refreshCreateFormState();
   if (refs.joinRoomBtn) {
@@ -4879,13 +5062,13 @@ function renderStatus() {
       refs.joinRoomBtn.disabled = false;
       delete refs.joinRoomBtn.dataset.staticDisabled;
     }
-    refs.joinRoomBtn.textContent = offlineOnlyRuntime ? "멀티 서버 필요" : "방 입장";
-    refs.joinRoomBtn.title = offlineOnlyRuntime ? "WebSocket 서버가 켜진 주소에서 사용할 수 있습니다." : "방 코드로 입장";
+    refs.joinRoomBtn.textContent = offlineOnlyRuntime ? t("gateway.needServer") : t("gateway.joinRoom");
+    refs.joinRoomBtn.title = offlineOnlyRuntime ? t("gateway.joinRoom.staticTitle") : t("gateway.joinRoom.title");
   }
   if (refs.joinAsSpectator) {
     refs.joinAsSpectator.disabled = offlineOnlyRuntime;
     refs.joinAsSpectator.title = offlineOnlyRuntime
-      ? "오프라인 모드에서는 관전 입장을 사용할 수 없습니다"
+      ? t("gateway.spectatorJoin.staticTitle")
       : "";
   }
   if (refs.joinCode) {
@@ -4903,24 +5086,24 @@ function renderStatus() {
     updateWelcomeModePanel();
   }
   const inviteUrl = clientState.roomCode ? buildInviteUrl(clientState.roomCode, getInviteRole()) : "";
-  refs.activeRoomCode.textContent = clientState.roomCode || "미접속";
+  refs.activeRoomCode.textContent = clientState.roomCode || t("share.notConnected");
   if (clientState.localMode) {
-    refs.roomLinkPreview.textContent = "오프라인 솔로는 이 브라우저에서만 진행됩니다.";
+    refs.roomLinkPreview.textContent = t("share.preview.solo");
   } else if (clientState.roomCode) {
     refs.roomLinkPreview.textContent = inviteUrl;
   } else {
-    refs.roomLinkPreview.textContent = "방을 만들면 초대 링크가 여기에 표시됩니다.";
+    refs.roomLinkPreview.textContent = t("share.preview.empty");
   }
   const canShareRoom = Boolean(clientState.roomCode && !clientState.localMode);
   const canCopyRoomCode = canShareRoom;
   refs.activeRoomCode.disabled = !canCopyRoomCode;
   refs.activeRoomCode.classList.toggle("copyable", canCopyRoomCode);
-  refs.activeRoomCode.setAttribute("aria-label", canCopyRoomCode ? `${clientState.roomCode} 방 코드 복사` : "방 코드가 없습니다");
-  refs.activeRoomCode.title = canCopyRoomCode ? "현재 방 코드를 복사하려면 클릭하세요" : "방 코드를 만들면 복사 버튼이 활성화됩니다.";
+  refs.activeRoomCode.setAttribute("aria-label", canCopyRoomCode ? t("share.code.copyAria", { code: clientState.roomCode }) : t("share.code.none"));
+  refs.activeRoomCode.title = canCopyRoomCode ? t("share.code.copyTitle") : t("share.code.noneTitle");
   refs.roomLinkPreview.disabled = !canShareRoom;
   refs.roomLinkPreview.classList.toggle("copyable", canShareRoom);
-  refs.roomLinkPreview.setAttribute("aria-label", canShareRoom ? "초대 링크 복사" : "방을 만든 뒤 링크를 복사하세요");
-  refs.roomLinkPreview.title = canShareRoom ? "클릭하면 초대 링크를 복사합니다" : "방을 만든 뒤 링크를 복사할 수 있습니다.";
+  refs.roomLinkPreview.setAttribute("aria-label", canShareRoom ? t("share.link.copyAria") : t("share.link.none"));
+  refs.roomLinkPreview.title = canShareRoom ? t("share.link.copyTitle") : t("share.link.noneTitle");
   refs.roomLinkPreview.setAttribute("aria-describedby", canShareRoom ? "room-link-preview-desc" : "");
   if (refs.roomLinkHint) {
   refs.roomLinkHint.hidden = !canShareRoom;
@@ -4931,9 +5114,9 @@ function renderStatus() {
   refs.openRoomLink.setAttribute("aria-disabled", canShareRoom ? "false" : "true");
   refs.openRoomLink.setAttribute(
     "aria-label",
-    canShareRoom ? `${clientState.roomCode} 링크 열기` : "방을 만든 뒤 링크를 열 수 있습니다"
+    canShareRoom ? t("share.open.aria", { code: clientState.roomCode }) : t("share.open.none")
   );
-  refs.openRoomLink.title = canShareRoom ? "새 탭에서 방 링크 열기" : "방을 만든 뒤 사용할 수 있습니다";
+  refs.openRoomLink.title = canShareRoom ? t("share.open.title") : t("share.open.noneTitle");
   refs.copyCodeBtn.disabled = !canShareRoom;
   refs.copyRoomBtn.disabled = !canShareRoom;
   refs.copySpectatorLinkBtn.disabled = !canShareRoom || !clientState.allowSpectators;
@@ -4949,10 +5132,10 @@ function renderStatus() {
     refs.leaveRoomBtn.hidden = !clientState.roomCode;
     refs.leaveRoomBtn.textContent = t("share.leaveRoom");
     refs.leaveRoomBtn.title = canLeaveRoom()
-      ? "현재 방에서 나가기"
+      ? t("share.leave.title")
       : clientState.roomPhase === "playing"
-        ? "게임 진행 중에는 방 나가기가 제한됩니다"
-        : "방에 입장해야 사용할 수 있습니다";
+        ? t("share.leave.playingTitle")
+        : t("share.leave.noRoomTitle");
   }
   refs.startTestBtn.disabled = !(clientState.roomCode && clientState.roomPhase === "lobby" && isHost());
   updateInstallButton();
@@ -4974,8 +5157,8 @@ function renderStatus() {
   const progressPercent = requiredPlayers > 0 ? Math.min(100, (filledSeats / requiredPlayers) * 100) : 0;
   const teamSize = displayTeamSize();
   const matchLabel = TEAM_SIZE_LABELS[teamSize] || TEAM_SIZE_LABELS[3];
-  refs.rubySeatLegend.textContent = `루비 ${seatIndexesForTeam("A", requiredPlayers).join(" · ")}`;
-  refs.cobaltSeatLegend.textContent = `코발트 ${seatIndexesForTeam("B", requiredPlayers).join(" · ")}`;
+  refs.rubySeatLegend.textContent = t("topbar.legend.ruby", { seats: seatIndexesForTeam("A", requiredPlayers).join(" · ") });
+  refs.cobaltSeatLegend.textContent = t("topbar.legend.cobalt", { seats: seatIndexesForTeam("B", requiredPlayers).join(" · ") });
   refs.occupancyText.textContent = `${filledSeats} / ${requiredPlayers}`;
   refs.occupancyFill.style.width = `${progressPercent}%`;
   refs.inviteProgressCard.hidden = !clientState.roomCode || clientState.localMode;
@@ -4983,36 +5166,43 @@ function renderStatus() {
   refs.inviteProgressFill.style.width = `${progressPercent}%`;
   refs.inviteProgressHint.textContent =
     clientState.roomCode && remainingSeats > 0
-      ? `${matchLabel} 방입니다. 친구 ${remainingSeats}명이 더 들어오면 자동 시작됩니다.`
+      ? t("lobby.invite.remaining", { match: matchLabel, n: remainingSeats })
       : clientState.roomCode
-        ? "필요 인원이 모두 들어왔습니다. 곧 게임이 시작됩니다."
-        : "친구가 들어오면 여기에서 바로 보입니다.";
+        ? clientState.game
+          ? t("lobby.invite.inGame")
+          : t("lobby.invite.full")
+        : t("lobby.invite.empty");
   refs.lobbyProgressCard.hidden = !clientState.roomCode || Boolean(clientState.game);
   refs.lobbyProgressCount.textContent = `${filledSeats} / ${requiredPlayers}`;
   refs.lobbyProgressFill.style.width = `${progressPercent}%`;
   refs.lobbyProgressHint.textContent =
-    remainingSeats > 0 ? `${matchLabel} 시작까지 ${remainingSeats}명 남았습니다.` : "필요 인원이 모두 들어왔습니다.";
+    remainingSeats > 0 ? t("lobby.progress.remaining", { match: matchLabel, n: remainingSeats }) : t("lobby.progress.full");
   refs.roomSubtitle.textContent = clientState.localMode
-    ? "오프라인 솔로 · 루비 플레이어 vs 코발트 봇"
+    ? t("room.subtitle.solo")
     : clientState.roomCode
-    ? `방 코드 ${clientState.roomCode} · ${matchLabel} · ${filledSeats}/${requiredPlayers} 입장 · 관전 ${clientState.spectatorCount}명 · ${
-        clientState.allowSpectators ? "관전 열림" : "관전 닫힘"
-      }`
-    : "방에 입장하면 좌석 현황이 표시됩니다.";
+    ? t("room.subtitle.room", {
+        code: clientState.roomCode,
+        match: matchLabel,
+        filled: filledSeats,
+        required: requiredPlayers,
+        spectators: clientState.spectatorCount,
+        spectatorState: clientState.allowSpectators ? t("room.spectatorsOpen") : t("room.spectatorsClosed"),
+      })
+    : t("room.subtitle");
   refs.roomHint.textContent = clientState.localMode
-    ? "서버와 초대 링크 없이 이 브라우저 안에서만 진행됩니다. 멀티플레이 비용 없이 규칙과 UX를 확인할 수 있습니다."
+    ? t("room.hint.solo")
     : clientState.roomCode
     ? clientState.yourRole === "spectator"
-      ? `관전 모드입니다. ${clientState.spectatorCount}명이 함께 보드를 보고 있습니다.`
+      ? t("room.hint.spectator", { n: clientState.spectatorCount })
       : clientState.roomPhase === "lobby" && isHost()
-      ? `${matchLabel}로 친구를 기다리거나, 방장이면 혼자 테스트 시작 버튼으로 남은 좌석을 자동 플레이 봇으로 채울 수 있습니다.`
-      : `${requiredPlayers}명이 모두 들어오면 자동 시작됩니다. 접속이 끊겨도 같은 브라우저면 원래 좌석으로 복구됩니다.`
-    : "방을 만들거나 코드로 입장해 좌석을 확보하세요.";
+      ? t("room.hint.host", { match: matchLabel })
+      : t("room.hint.waiting", { n: requiredPlayers })
+    : t("room.hint.none");
   refs.spectatorCount.textContent = t("status.peopleCount", { n: clientState.spectatorCount });
 
   const selectedCardHint =
     clientState.selectedCardId && clientState.legalTargets.length > 0
-      ? `가능한 칸 ${clientState.legalTargets.length}곳이 표시됩니다. 방향키로 이동하고 Enter/Space로 놓으세요.`
+      ? t("hand.selectionHint.targets", { n: clientState.legalTargets.length })
       : "";
 
   if (!clientState.game) {
@@ -5041,17 +5231,17 @@ function renderStatus() {
     }
     const lobbyReadyText =
       remainingSeats > 0
-        ? `친구 ${remainingSeats}명이 더 들어오면 자동 시작됩니다.`
-        : "필요 인원이 모두 들어왔습니다. 곧 게임이 시작됩니다.";
+        ? t("lobby.ready.remaining", { n: remainingSeats })
+        : t("lobby.invite.full");
     refs.statusMessage.textContent = clientState.localMode
-      ? "시작 버튼으로 솔로 게임을 시작하세요."
+      ? t("status.pregame.solo")
       : clientState.roomCode
           ? clientState.yourRole === "spectator"
-            ? "관전자로 입장했습니다. 게임이 시작되면 보드와 로그를 실시간으로 볼 수 있습니다."
+            ? t("status.pregame.spectator")
             : isHost()
-          ? `${filledSeats}/${requiredPlayers}명이 입장했습니다. ${lobbyReadyText} 방장이면 혼자 테스트를 시작해 바로 플레이할 수 있습니다.`
-          : `${filledSeats}/${requiredPlayers}명이 입장했습니다. ${lobbyReadyText}`
-        : "방을 만들거나 받은 코드로 입장하세요.";
+          ? t("status.pregame.host", { filled: filledSeats, required: requiredPlayers, ready: lobbyReadyText })
+          : t("status.pregame.joined", { filled: filledSeats, required: requiredPlayers, ready: lobbyReadyText })
+        : t("gateway.initialPrompt");
     refs.scoreRuby.textContent = t("status.sequences", { n: 0, required: 2 });
     refs.scoreCobalt.textContent = t("status.sequences", { n: 0, required: 2 });
     refs.deckCount.textContent = t("status.cardCount", { n: 0 });
@@ -5060,16 +5250,16 @@ function renderStatus() {
     refs.selectionHint.textContent = selectedCardHint
       ? selectedCardHint
       : clientState.localMode
-      ? "시작 버튼으로 시작하세요. 조작법은 도움말(?)에서 확인할 수 있습니다."
-      : "멀티플레이 대기 중입니다. 도움말에서 키보드 조작도 확인하세요.";
+      ? t("hand.selectionHint.pregameSolo")
+      : t("hand.selectionHint.pregameMulti");
     refs.cancelSelectionBtn.disabled = true;
     refs.discardDeadBtn.disabled = true;
     refs.logList.replaceChildren();
     const soloHintContext = isSoloContext();
     const pregameAction = soloHintContext
       ? {
-          label: "솔로 테스트 시작",
-          title: "오프라인에서 바로 솔로 게임을 시작해 플레이를 시작하세요.",
+          label: t("log.empty.soloAction"),
+          title: t("log.empty.soloActionTitle"),
           onAction: () => {
             if (refs.startTestBtn) {
               refs.startTestBtn.focus();
@@ -5078,8 +5268,8 @@ function renderStatus() {
           },
         }
       : {
-          label: clientState.roomCode ? "방으로 이동" : "방 입장하기",
-          title: clientState.roomCode ? "현재 로비에서 준비 중인 좌석/상태를 확인하세요." : "방을 만들거나 코드로 입장하세요.",
+          label: clientState.roomCode ? t("log.empty.toRoom") : t("log.empty.join"),
+          title: clientState.roomCode ? t("log.empty.toRoomTitle") : t("log.empty.joinTitle"),
           onAction: () => {
             if (clientState.roomCode) {
               document.getElementById("game-canvas")?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -5092,8 +5282,8 @@ function renderStatus() {
     const pregameActions = Array.isArray(pregameAction) ? pregameAction : [pregameAction];
     if (reconnectHint) {
       pregameActions.push({
-        label: "재연결 시도",
-        title: "오프라인 상태가 해제되면 자동 복구됩니다. 지금 즉시 재접속을 시도합니다.",
+        label: t("log.empty.reconnect"),
+        title: t("log.empty.reconnectTitle"),
         onAction: () => {
           forceReconnectNow();
         },
@@ -5104,8 +5294,8 @@ function renderStatus() {
         "li",
         "log-empty",
         "•",
-        "아직 액션 없음",
-        "게임이 시작되면 카드 배치와 시퀀스가 여기에 쌓입니다.",
+        t("log.empty.title"),
+        t("log.empty.pregameBody"),
         pregameActions
       )
     );
@@ -5138,7 +5328,13 @@ function renderStatus() {
       : isBotThinking
         ? t("turn.aiThinking")
       : t("turn.seatTurn", { seat: player?.seatIndex + 1 || "-" });
-  refs.turnPlayer.textContent = player?.name || t("turn.unknownPlayer");
+  // A closed tab used to look like a slow player: the banner kept the name with no hint, and
+  // the game just waited. Mark a disconnected human whose turn it is.
+  const currentSeatInfo = clientState.seats?.find((seat) => seat.seatIndex === player?.seatIndex);
+  const currentSeatOffline = Boolean(player && currentSeatInfo && !currentSeatInfo.isBot && currentSeatInfo.connected === false);
+  refs.turnPlayer.textContent = currentSeatOffline
+    ? t("turn.playerOffline", { name: displayName(player?.name) || t("turn.unknownPlayer") })
+    : displayName(player?.name) || t("turn.unknownPlayer");
   const turnTeamLabel = player ? TEAM_LABELS[player.team] || TEAM_META[player.team].name : "-";
   refs.turnTeam.className = player?.team === "A" ? "team-ruby" : player?.team === "B" ? "team-cobalt" : "";
   if (refs.turnTeamName) {
@@ -5169,10 +5365,10 @@ function renderStatus() {
       const streak = computeDailyStreak(dailyResultsCache, dailyMeta.dateKey);
       const durationLabel = formatMatchDuration(dailyEntry.durationMs);
       refs.victoryDailyResult.textContent = [
-        `데일리 #${dailyMeta.number} ${dailyEntry.won ? "✅ 성공" : "❌ 실패"}`,
+        t("daily.result.headline", { n: dailyMeta.number, result: dailyEntry.won ? t("daily.result.won") : t("daily.result.lost") }),
         durationLabel || null,
-        dailyEntry.won && streak.current > 1 ? `🔥 ${streak.current}일 연속` : null,
-        dailyEntry.attempts > 1 ? `${dailyEntry.attempts}번째 도전` : null,
+        dailyEntry.won && streak.current > 1 ? t("daily.result.streak", { n: streak.current }) : null,
+        dailyEntry.attempts > 1 ? t("daily.result.attempt", { n: dailyEntry.attempts }) : null,
       ]
         .filter(Boolean)
         .join(" · ");
@@ -5243,31 +5439,31 @@ function renderStatus() {
         ? t("status.winnerHost", { winner: winnerName })
         : t("status.winnerVote", { winner: winnerName });
   } else if (pendingStep?.type === "discard") {
-    const cardLabel = pendingStep.card?.label || "사용한 카드";
+    const cardLabel = pendingStep.card?.label || t("status.turn.usedCard");
     refs.statusMessage.textContent = isPendingForMe("discard")
-      ? `${cardLabel}를 버림 더미에 내려놓아야 합니다. 버림 더미를 클릭하세요.`
-      : `${player?.name || "플레이어"}님이 사용한 카드를 버림 더미에 내려놓는 중입니다.`;
+      ? t("status.turn.discardMine", { card: cardLabel })
+      : t("status.turn.discardOther", { name: displayName(player?.name) || t("player.defaultName") });
   } else if (pendingStep?.type === "draw") {
     refs.statusMessage.textContent = isPendingForMe("draw")
-      ? "덱을 클릭해 새 카드를 뽑으면 턴이 끝납니다."
-      : `${player?.name || "플레이어"}님이 덱에서 새 카드를 뽑는 중입니다.`;
+      ? t("status.turn.drawMine")
+      : t("status.turn.drawOther", { name: displayName(player?.name) || t("player.defaultName") });
   } else if (thinkingSeat) {
-    refs.statusMessage.textContent = `${thinkingSeat.name}이 보드와 손패를 살피며 다음 수를 고르고 있습니다.`;
+    refs.statusMessage.textContent = t("status.turn.thinking", { name: displayName(thinkingSeat.name) });
   } else if (clientState.yourRole === "spectator") {
-    refs.statusMessage.textContent = `${player?.name || "플레이어"}님의 턴을 관전 중입니다. 보드의 흐름과 최근 로그를 확인하세요.`;
+    refs.statusMessage.textContent = t("status.turn.spectating", { name: displayName(player?.name) || t("player.defaultName") });
   } else if (isYourTurn()) {
     if (clientState.selectedCardId) {
       const card = selectedCard();
       if (card && clientState.legalTargets.length === 0 && card.action === "normal") {
-        refs.statusMessage.textContent = `${card.label}는 놓을 칸이 없습니다. 죽은 카드 버리기를 사용할 수 있습니다.`;
+        refs.statusMessage.textContent = t("status.turn.deadCard", { card: card.label });
       } else if (card) {
-        refs.statusMessage.textContent = `${card.label} 선택됨. 보드의 강조 칸을 클릭해 액션을 완료하세요.`;
+        refs.statusMessage.textContent = t("status.turn.selected", { card: card.label });
       }
     } else {
-      refs.statusMessage.textContent = "당신 차례입니다. 손패에서 카드를 선택하세요.";
+      refs.statusMessage.textContent = t("status.turn.yours");
     }
   } else {
-    refs.statusMessage.textContent = `${player?.name || "다른 플레이어"}님의 턴입니다. 실시간으로 보드를 지켜보세요.`;
+    refs.statusMessage.textContent = t("status.turn.other", { name: displayName(player?.name) || t("status.turn.otherPlayer") });
   }
 
   refs.scoreRuby.textContent = t("status.sequences", { n: clientState.game.scores.A, required: 2 });
@@ -5280,7 +5476,7 @@ function renderStatus() {
     ? t("hand.captionSpectator")
     : me
       ? t("hand.captionMine", {
-          name: me.name,
+          name: displayName(me.name),
           team: TEAM_LABELS[me.team] || TEAM_META[me.team].name,
           turn: isYourTurn() ? t("hand.captionMyTurn") : t("hand.captionWaiting"),
         })
@@ -5288,16 +5484,16 @@ function renderStatus() {
 
   refs.selectionHint.textContent =
     clientState.yourRole === "spectator"
-      ? "관전자는 마우스 클릭으로 보드/점수/로그를 관전할 수 있습니다. 도움말(?)에서 조작법을 확인하세요."
+      ? t("hand.selectionHint.spectator")
       : isPendingForMe("discard")
-      ? "버림 더미를 클릭해서 사용한 카드를 내려놓으세요."
+      ? t("hand.selectionHint.discard")
       : isPendingForMe("draw")
-      ? "덱을 클릭해서 새 카드를 뽑으세요."
+      ? t("hand.selectionHint.draw")
       : thinkingSeat
-      ? "AI가 생각하는 동안 보드 변화를 지켜보세요."
+      ? t("hand.selectionHint.aiThinking")
       : selectedCardHint
         ? selectedCardHint
-        : "카드를 선택하면 가능한 칸이 보드에 초록색으로 표시됩니다. A/B 또는 화살표 키로 카드/위치를 선택하세요.";
+        : t("hand.selectionHint.default");
 
   refs.cancelSelectionBtn.disabled = !clientState.selectedCardId || Boolean(clientState.pendingStep);
   const card = selectedCard();
@@ -5313,8 +5509,8 @@ function renderStatus() {
     const soloHintContext = isSoloContext();
     const logAction = soloHintContext
       ? {
-          label: "솔로 테스트 시작",
-          title: "오프라인 솔로 시작 버튼으로 즉시 플레이를 시작해보세요.",
+          label: t("log.empty.soloAction"),
+          title: t("log.empty.soloStartTitle"),
           onAction: () => {
             if (refs.startTestBtn) {
               refs.startTestBtn.focus();
@@ -5323,10 +5519,10 @@ function renderStatus() {
           },
         }
       : {
-          label: "첫 동작 보기",
-          title: "첫 카드 배치 이후 움직임이 바로 여기에 기록됩니다.",
+          label: t("log.empty.firstMove"),
+          title: t("log.empty.firstMoveTitle"),
           onAction: () => {
-            setFlashMessage("보드의 카드를 선택해 첫 동작을 실행해 보세요.");
+            setFlashMessage(t("log.empty.firstMoveFlash"));
           },
         };
     refs.logList.appendChild(
@@ -5334,24 +5530,23 @@ function renderStatus() {
         "li",
         "log-empty",
         "•",
-        "아직 액션 없음",
-        "첫 카드가 놓이면 방 전체 로그가 여기에서 시작됩니다.",
+        t("log.empty.title"),
+        t("log.empty.inGameBody"),
         logAction
       )
     );
   }
   for (const entry of logs) {
     const item = document.createElement("li");
-    item.textContent = entry;
+    item.textContent = engineText(entry);
     refs.logList.appendChild(item);
   }
   renderHistory();
   syncGameChrome();
 }
 
-const BASE_TITLE = "Sequence Arena · 실시간 시퀀스 팀전";
-
 function updatePageTitle() {
+  const BASE_TITLE = t("title.base");
   const game = clientState.game;
   if (game?.winner) {
     document.title = t("title.winner", { team: TEAM_LABELS[game.winner] });
@@ -5361,8 +5556,9 @@ function updatePageTitle() {
     document.title = t("title.yourTurn");
     return;
   }
-  if (document.title !== BASE_TITLE) {
-    document.title = BASE_TITLE;
+  const baseTitle = t("title.base");
+  if (document.title !== baseTitle) {
+    document.title = baseTitle;
   }
 }
 
@@ -5433,7 +5629,7 @@ document.addEventListener("visibilitychange", syncWakeLock);
 function render() {
   const focusBefore = document.activeElement;
   try {
-    refs.activeRoomCode.textContent = clientState.roomCode || "미접속";
+    refs.activeRoomCode.textContent = clientState.roomCode || t("share.notConnected");
     refs.flashMessage.textContent = clientState.flashMessage;
     syncFlashIdle();
     updateSoundButton();
@@ -5442,6 +5638,8 @@ function render() {
     updateWelcomeCreateLabel();
     renderDailySurfaces();
     updateHintButton();
+    // The board's "AI 계산 중" pill is CSS content; it reads its text from this attribute.
+    if (refs.boardPanel) refs.boardPanel.dataset.thinkingLabel = t("turn.aiThinking");
     if (tutorialMachine.active) {
       tutorialMachine.observe({
         selectedCard: Boolean(selectedCard()),
@@ -5462,6 +5660,7 @@ function render() {
     // ResizeObserver + rAF round trip later, so the first frames are never painted too small.
     if (syncBoardCanvasResolution()) drawBoard();
     syncHintCallout();
+    maybeAutoFinishWinningTurn();
     restoreLostFocus(focusBefore);
   } catch (error) {
     // Never let a single broken render wedge the entire game loop. Beacon at most once per
@@ -5516,7 +5715,7 @@ function updateBoardSummary() {
   if (!summary) return;
   const game = clientState.game;
   if (!game) {
-    summary.textContent = "아직 게임이 시작되지 않았습니다.";
+    summary.textContent = t("board.summary.notStarted");
     return;
   }
   const board = game.board || [];
@@ -5525,9 +5724,19 @@ function updateBoardSummary() {
   const rubyScore = game.scores?.A ?? 0;
   const cobaltScore = game.scores?.B ?? 0;
   const currentPlayer = game.players?.find((player) => player.seatIndex === game.currentSeatIndex);
-  const turnText = currentPlayer ? `${currentPlayer.name}님 차례 (${currentPlayer.team === "A" ? "루비" : "코발트"} 팀).` : "";
-  const winnerText = game.winner ? (game.winner === "A" ? "루비 팀 승리." : "코발트 팀 승리.") : "";
-  summary.textContent = `${winnerText} ${turnText} 루비 칩 ${rubyChips}개 · 시퀀스 ${rubyScore}/2. 코발트 칩 ${cobaltChips}개 · 시퀀스 ${cobaltScore}/2. 덱 ${game.deckCount}장, 버림 ${game.discardCount}장.`.trim();
+  const turnText = currentPlayer
+    ? t("board.summary.turn", { name: displayName(currentPlayer.name), team: TEAM_LABELS[currentPlayer.team === "A" ? "A" : "B"] })
+    : "";
+  const winnerText = game.winner ? t("board.summary.winner", { team: TEAM_LABELS[game.winner === "A" ? "A" : "B"] }) : "";
+  const countsText = t("board.summary.counts", {
+    rubyChips,
+    rubyScore,
+    cobaltChips,
+    cobaltScore,
+    deck: game.deckCount,
+    discard: game.discardCount,
+  });
+  summary.textContent = `${winnerText} ${turnText} ${countsText}`.trim();
 }
 
 function handleBoardClick(event) {
@@ -5649,7 +5858,7 @@ function sendChatMessage(rawText) {
   const text = normalizeChatText(rawText);
   if (!text) return;
   if (!clientState.roomCode || clientState.localMode) {
-    setChatFeedback("채팅은 멀티 방에서만 사용할 수 있습니다.", "error");
+    setChatFeedback(t("chat.feedback.soloOnlyError"), "error");
     render();
     return;
   }
@@ -5657,14 +5866,14 @@ function sendChatMessage(rawText) {
   const now = Date.now();
   const repeatWindow = now - clientState.chatLastSentAt;
   if (repeatWindow < CHAT_REPEAT_COOLDOWN_MS && text === clientState.chatLastMessage) {
-    setChatFeedback("같은 메시지를 연속으로 보내지 마세요.", "error");
+    setChatFeedback(t("chat.feedback.repeat"), "error");
     render();
     return;
   }
   const remainingCooldown = getChatSendCooldownMs();
   if (remainingCooldown > 0) {
     const seconds = Math.max(1, Math.ceil(remainingCooldown / 1000));
-    setChatFeedback(`채팅이 너무 빠릅니다. ${seconds}초 뒤 전송 가능합니다.`, "error");
+    setChatFeedback(t("chat.feedback.cooldown", { s: seconds }), "error");
     render();
     return;
   }
@@ -5678,9 +5887,18 @@ function sendChatMessage(rawText) {
     refs.chatCharCount.textContent = `0 / ${CHAT_MAX_LENGTH}`;
   }
   updateChatUi();
-  setChatFeedback("전송됨", "info");
+  setChatFeedback(t("chat.feedback.sent"), "info");
   render();
 }
+
+// Tapping 전송 must not take focus from the input: on phones the blur closed the keyboard and
+// re-laid the chat sheet under the finger (the click then missed the button). Keeping focus in
+// the input also lets the player keep typing.
+refs.chatSendBtn?.addEventListener("pointerdown", (event) => {
+  if (document.activeElement === refs.chatInput) {
+    event.preventDefault();
+  }
+});
 
 refs.chatForm?.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -5703,40 +5921,40 @@ for (const button of refs.chatPhraseButtons || []) {
 refs.chatInput?.addEventListener("input", updateChatUi);
 refs.copyRoomBtn.addEventListener("click", () => {
   copyRoomLink().catch(() => {
-    setFlashMessage("초대 링크 복사에 실패했습니다.");
+    setFlashMessage(t("share.copyLinkFailed"));
     render();
   });
 });
 refs.copySpectatorLinkBtn.addEventListener("click", () => {
   copySpectatorLink().catch(() => {
-    setFlashMessage("관전 링크 복사에 실패했습니다.");
+    setFlashMessage(t("share.copySpectatorFailed"));
     render();
   });
 });
 refs.copyCodeBtn.addEventListener("click", () => {
   copyRoomCode().catch(() => {
-    setFlashMessage("방 코드 복사에 실패했습니다.");
+    setFlashMessage(t("share.copyCodeFailed"));
     render();
   });
 });
 refs.activeRoomCode?.addEventListener("click", () => {
   if (!clientState.roomCode || clientState.localMode) return;
   copyRoomCode(refs.activeRoomCode).catch(() => {
-    setFlashMessage("방 코드 복사에 실패했습니다.");
+    setFlashMessage(t("share.copyCodeFailed"));
     render();
   });
 });
 refs.openRoomLink?.addEventListener("click", (event) => {
   if (!clientState.roomCode || clientState.localMode) {
     event.preventDefault();
-    setFlashMessage("방을 만든 뒤에 링크를 열 수 있습니다.");
+    setFlashMessage(t("share.openLinkNoRoom"));
     return;
   }
 });
 refs.roomLinkPreview?.addEventListener("click", () => {
   if (!clientState.roomCode || clientState.localMode) return;
   copyRoomLink().catch(() => {
-    setFlashMessage("초대 링크 복사에 실패했습니다.");
+    setFlashMessage(t("share.copyLinkFailed"));
     render();
   });
 });
@@ -5744,7 +5962,7 @@ refs.leaveRoomBtn?.addEventListener("click", leaveCurrentRoom);
 refs.shareRoomBtn.addEventListener("click", () => {
   shareRoom().catch((error) => {
     // User-cancelled share sheets are now swallowed inside shareRoom(), so any error here is a real failure.
-    setFlashMessage("공유 시트를 열지 못했습니다. 초대 링크를 대신 복사했습니다.");
+    setFlashMessage(t("share.sheetFailed"));
     void error;
     copyRoomLink().catch(() => render());
   });
@@ -5752,7 +5970,7 @@ refs.shareRoomBtn.addEventListener("click", () => {
 refs.installAppBtn.addEventListener("click", () => {
   closeSettingsMenu();
   installApp().catch(() => {
-    setFlashMessage("앱 설치를 시작하지 못했습니다.");
+    setFlashMessage(t("install.failed"));
     render();
   });
 });
@@ -5760,7 +5978,7 @@ refs.notificationToggleBtn.addEventListener("click", () => {
   toggleTurnNotifications()
     .then(() => render())
     .catch(() => {
-      setFlashMessage("알림 설정을 변경하지 못했습니다.");
+      setFlashMessage(t("notify.changeFailed"));
       render();
     });
 });
@@ -5812,7 +6030,7 @@ function toggleTheme() {
   safeLocalStorage.set(STORAGE_KEYS.theme, next);
   applyTheme(next);
   drawBoard();
-  announcePolite(next === "dark" ? "다크 모드로 전환했습니다." : "라이트 모드로 전환했습니다.");
+  announcePolite(next === "dark" ? t("settings.announce.dark") : t("settings.announce.light"));
 }
 
 applyTheme(resolveInitialTheme());
@@ -5840,10 +6058,22 @@ function applyLocale(locale, { announce = false } = {}) {
   applyStaticTranslations(document);
   updateLocaleToggleButton();
   applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light");
+  // Copy that is set once (boot or input events) rather than by render(): the default name,
+  // the guided-play tooltip, the help build label, a boot prompt still in the flash line and
+  // the name-field hints.
+  syncDefaultPlayerNames();
+  updateTutorialEntryPoints();
+  renderBuildVersion();
+  retranslateIdleFlash();
+  if (tutorialMachine.active && tutorialMachine.step) {
+    renderTutorialStep(tutorialMachine.step, tutorialMachine.stepIndex);
+  }
   // Re-run the dynamic render pass so t()-routed labels (bot mode, stats, status) refresh.
   if (typeof render === "function") {
     render();
   }
+  handleCreateNameInput();
+  handleJoinNameInput();
   // Re-translate the join-code hint surface, which is driven by input events rather than the
   // render pass, so a mid-typing locale toggle repaints its neutral/invalid/valid copy.
   if (typeof updateJoinCodeValidity === "function" && refs.joinCode) {
@@ -6091,7 +6321,7 @@ function syncGameChrome() {
 
 function showGameToast(message) {
   const toast = refs.gameToast;
-  if (!toast || !message || !isGameChromeActive() || IDLE_FLASH_MESSAGES.has(message)) return;
+  if (!toast || !message || !isGameChromeActive() || isIdleFlashMessage(message)) return;
   toast.textContent = message;
   toast.hidden = false;
   toast.dataset.visible = "true";
@@ -6195,29 +6425,13 @@ refs.settingsMenuBtn?.parentElement?.addEventListener("focusout", (event) => {
 });
 
 // Room code inputs are ASCII-only and should visually feel uppercase as the user types.
-// The hint element doubles as the error surface. Cache the original neutral copy at boot
-// so the validation flow can swap to error text on bad input and restore on recovery —
-// without a cached copy, an upstream string change would silently desync.
-const JOIN_CODE_HINT_DEFAULT = refs.joinCodeHint?.textContent || "4~6자리 영문/숫자";
-// Neutral placeholder resolved through t() at call time so a locale toggle re-translates the
-// empty/reset state; mirrors the static [data-i18n] gateway.roomCodeHint key.
+// The hint element doubles as the error surface: the validation flow swaps to error text on
+// bad input and restores the neutral copy on recovery. Every hint below is resolved through
+// t() at call time so a locale toggle re-translates it.
+// Neutral placeholder; mirrors the static [data-i18n] gateway.roomCodeHint key.
 function joinCodeHintDefault() {
   return t("gateway.roomCodeHint");
 }
-const JOIN_CODE_HINT_ERROR = "방 코드는 4~6자 영문/숫자여야 합니다.";
-const JOIN_CODE_HINT_INVALID_CHARS = "영문/숫자만 입력하세요. (하이픈, 공백은 제거됩니다)";
-const JOIN_CODE_HINT_SERVER_NOT_FOUND =
-  "방 코드를 찾지 못했어요. 초대 링크나 표시된 방 코드를 다시 확인해 주세요.";
-const JOIN_CODE_HINT_SERVER_SPECTATOR_CLOSED =
-  "현재 관전 입장이 닫혔습니다. 플레이어로 전환해 다시 입장해 주세요.";
-const JOIN_CODE_HINT_SERVER_FULL_ROOM =
-  "방이 가득 찼고 관전 입장도 닫혀 있습니다. 플레이어 인원이 다 찼습니다.";
-const JOIN_CODE_HINT_SERVER_RECONNECT_MISSING =
-  "재접속 가능한 저장된 좌석이 없습니다. 방을 새로 연결해서 다시 입장해 주세요.";
-const CREATE_NAME_HINT_DEFAULT = "이름은 1~20자 이내여야 합니다.";
-const CREATE_NAME_HINT_ERROR = "이름을 1~20자로 입력하세요.";
-const JOIN_NAME_HINT_DEFAULT = "이름을 입력하세요.";
-const JOIN_NAME_HINT_ERROR = "이름을 1~20자로 입력하세요.";
 let lastJoinCodeLiveMessage = "";
 
 function announceJoinCodeHint(message) {
@@ -6235,7 +6449,7 @@ function clearJoinServerErrorHint() {
   if (!refs.joinCode) return;
   refs.joinCode.removeAttribute("aria-invalid");
   if (refs.joinCodeHint) {
-    refs.joinCodeHint.textContent = JOIN_CODE_HINT_DEFAULT;
+    refs.joinCodeHint.textContent = joinCodeHintDefault();
   }
   lastJoinCodeLiveMessage = "";
 }
@@ -6246,8 +6460,8 @@ function applyJoinServerErrorHint(message = "") {
   if (text.includes("존재하지 않는 방 코드입니다.") || text.includes("존재하지 않는 방")) {
     refs.joinCode.setAttribute("aria-invalid", "true");
     if (refs.joinCodeHint) {
-      refs.joinCodeHint.textContent = JOIN_CODE_HINT_SERVER_NOT_FOUND;
-      announceJoinCodeHint(JOIN_CODE_HINT_SERVER_NOT_FOUND);
+      refs.joinCodeHint.textContent = t("join.serverNotFound");
+      announceJoinCodeHint(t("join.serverNotFound"));
     }
     return;
   }
@@ -6255,16 +6469,16 @@ function applyJoinServerErrorHint(message = "") {
   if (text.includes("방이 가득 찼고 관전 입장이 닫혀 있습니다.")) {
     refs.joinCode.setAttribute("aria-invalid", "true");
     if (refs.joinCodeHint) {
-      refs.joinCodeHint.textContent = JOIN_CODE_HINT_SERVER_FULL_ROOM;
-      announceJoinCodeHint(JOIN_CODE_HINT_SERVER_FULL_ROOM);
+      refs.joinCodeHint.textContent = t("join.serverFullRoom");
+      announceJoinCodeHint(t("join.serverFullRoom"));
     }
     return;
   }
   if (text.includes("이 방은 현재 관전 입장이 닫혀 있습니다.") || text.includes("관전 입장이 닫혀 있습니다")) {
     refs.joinCode.setAttribute("aria-invalid", "true");
     if (refs.joinCodeHint) {
-      refs.joinCodeHint.textContent = JOIN_CODE_HINT_SERVER_SPECTATOR_CLOSED;
-      announceJoinCodeHint(JOIN_CODE_HINT_SERVER_SPECTATOR_CLOSED);
+      refs.joinCodeHint.textContent = t("join.serverSpectatorClosed");
+      announceJoinCodeHint(t("join.serverSpectatorClosed"));
     }
     return;
   }
@@ -6279,8 +6493,8 @@ function applyJoinServerErrorHint(message = "") {
       refs.joinCode.setAttribute("aria-invalid", "true");
     }
     if (refs.joinCodeHint) {
-      refs.joinCodeHint.textContent = JOIN_CODE_HINT_SERVER_RECONNECT_MISSING;
-      announceJoinCodeHint(JOIN_CODE_HINT_SERVER_RECONNECT_MISSING);
+      refs.joinCodeHint.textContent = t("join.serverReconnectMissing");
+      announceJoinCodeHint(t("join.serverReconnectMissing"));
     }
   }
 }
@@ -6303,15 +6517,15 @@ function updateJoinCodeValidity(hasInvalidCharacters = false) {
   }
   if (value.length < 4) {
     refs.joinCode.setAttribute("aria-invalid", "true");
-    const message = hasInputCharacters ? JOIN_CODE_HINT_INVALID_CHARS : t("join.codeInvalid");
+    const message = hasInputCharacters ? t("join.invalidChars") : t("join.codeInvalid");
     if (hint) hint.textContent = message;
     announceJoinCodeHint(message);
     return;
   }
   if (hasInputCharacters) {
     refs.joinCode.setAttribute("aria-invalid", "true");
-    if (hint) hint.textContent = JOIN_CODE_HINT_INVALID_CHARS;
-    announceJoinCodeHint(JOIN_CODE_HINT_INVALID_CHARS);
+    if (hint) hint.textContent = t("join.invalidChars");
+    announceJoinCodeHint(t("join.invalidChars"));
     return;
   }
   refs.joinCode.removeAttribute("aria-invalid");
@@ -6345,12 +6559,12 @@ function refreshCreateFormState() {
   refs.createRoomBtn.disabled = !canCreate;
   if (!canCreate && !isOfflineOnlyRuntime() && clientState.socketReady) {
     refs.createRoomBtn.title = hasValidCreateName()
-      ? "이름을 입력하면 방을 만들 수 있습니다."
-      : CREATE_NAME_HINT_ERROR;
+      ? t("gateway.createRoom.needName")
+      : t("gateway.nameHint.error");
     return;
   }
   if (!clientState.socketReady) {
-    refs.createRoomBtn.title = "서버 연결이 끊겼습니다. 다시 연결 후 시도해 주세요.";
+    refs.createRoomBtn.title = t("conn.lostRetry");
   }
 }
 
@@ -6368,12 +6582,12 @@ function refreshJoinFormState() {
   refs.joinRoomBtn.disabled = !canJoin;
   if (!canJoin && !isOfflineOnlyRuntime() && clientState.socketReady) {
     refs.joinRoomBtn.title = hasValidJoinCode()
-      ? "이름을 입력하면 방에 입장할 수 있습니다."
-      : "방 코드는 4~6자 영문/숫자로 입력해야 합니다.";
+      ? t("gateway.joinRoom.needName")
+      : t("gateway.joinRoom.codeFormat");
     return;
   }
   if (!clientState.socketReady) {
-    refs.joinRoomBtn.title = "서버 연결이 끊겼습니다. 다시 연결 후 시도해 주세요.";
+    refs.joinRoomBtn.title = t("conn.lostRetry");
   }
 }
 
@@ -6385,11 +6599,11 @@ function handleCreateNameInput() {
   const isValid = hasValidCreateName();
   if (isValid) {
     refs.createName.removeAttribute("aria-invalid");
-    refs.createNameHint.textContent = CREATE_NAME_HINT_DEFAULT;
+    refs.createNameHint.textContent = t("gateway.nameHint.length");
     return;
   }
   refs.createName.setAttribute("aria-invalid", "true");
-  refs.createNameHint.textContent = CREATE_NAME_HINT_ERROR;
+  refs.createNameHint.textContent = t("gateway.nameHint.error");
   refreshCreateFormState();
 }
 
@@ -6401,12 +6615,12 @@ function handleJoinNameInput() {
   const isValid = hasValidJoinName();
   if (isValid) {
     refs.joinName.removeAttribute("aria-invalid");
-    refs.joinNameHint.textContent = JOIN_NAME_HINT_DEFAULT;
+    refs.joinNameHint.textContent = t("gateway.nameHint");
     refreshJoinFormState();
     return;
   }
   refs.joinName.setAttribute("aria-invalid", "true");
-  refs.joinNameHint.textContent = JOIN_NAME_HINT_ERROR;
+  refs.joinNameHint.textContent = t("gateway.nameHint.error");
   refreshJoinFormState();
 }
 
@@ -6468,17 +6682,14 @@ function setBackgroundInert(inert, modalEl = refs.helpModal) {
 function updateHelpShortcutHints() {
   if (!refs.helpShortcutCopy) return;
   if (isSoloContext()) {
-    refs.helpShortcutCopy.textContent =
-      "C는 방 초대 링크가 생성되지 않은 상태에서는 비활성입니다. 멀티플레이 로비에서만 링크를 복사할 수 있습니다.";
+    refs.helpShortcutCopy.textContent = t("help.keys.copy.solo");
     return;
   }
   if (!clientState.roomCode) {
-    refs.helpShortcutCopy.textContent =
-      "C는 방에 입장한 뒤 사용 가능합니다(현재는 복사할 링크가 없음). F: 전체화면 전환, R: 리매치(동의/시작).";
+    refs.helpShortcutCopy.textContent = t("help.keys.copy.noRoom");
     return;
   }
-  refs.helpShortcutCopy.textContent =
-    "C: 현재 방 초대 링크 복사, F: 전체화면 전환, R: 리매치(동의/시작).";
+  refs.helpShortcutCopy.textContent = t("help.keys.copy.room");
 }
 
 function openHelpModal() {
@@ -6845,20 +7056,26 @@ function buildStatsSummaryItem(term, value) {
   return wrap;
 }
 
-// Human-friendly Korean label for a Sunday-start week, e.g. "6월 14일 ~ 6월 20일".
+// Localized month/day label from a dateKey's month and day, e.g. "6월 14일" / "Jun 14".
+function formatMonthDayLabel(month, day) {
+  return t("stats.date.monthDay", { month: t(`stats.month.${Number(month)}`), d: Number(day) });
+}
+
+// Human-friendly label for a Sunday-start week, e.g. "6월 14일 ~ 6월 20일".
 function formatWeekRangeLabel(startKey, endKey) {
   const [, sMonth, sDay] = startKey.split("-");
   const [, eMonth, eDay] = endKey.split("-");
-  return `${Number(sMonth)}월 ${Number(sDay)}일 ~ ${Number(eMonth)}월 ${Number(eDay)}일`;
+  return t("stats.weekly.range", { start: formatMonthDayLabel(sMonth, sDay), end: formatMonthDayLabel(eMonth, eDay) });
 }
 
-function formatWeekDurationKo(durationMs) {
-  const totalSeconds = Math.max(0, Math.round(Number(durationMs) / 1000) || 0);
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  if (minutes === 0) return `${seconds}초`;
-  if (seconds === 0) return `${minutes}분`;
-  return `${minutes}분 ${seconds}초`;
+// Day counts ("3일" / "3 days"); Korean has no plural, English picks the singular for 1.
+function formatDayCount(n) {
+  return t(Number(n) === 1 ? "stats.unit.day" : "stats.unit.days", { n });
+}
+
+// Match counts ("3경기" / "3 games"), same singular rule as formatDayCount.
+function formatGameCount(n) {
+  return t(Number(n) === 1 ? "history.value.game" : "history.value.games", { n });
 }
 
 // Renders the PERSONAL weekly leaderboard — a ranking of the player's own daily-challenge
@@ -6885,23 +7102,32 @@ function renderWeeklyLeaderboard(todayKey) {
       const tags = document.createElement("span");
       tags.className = "stats-weekly-tags";
       const tagParts = [];
-      if (row.isCurrentWeek) tagParts.push("이번 주");
-      if (row.isPersonalBest) tagParts.push("최고 기록 주");
+      if (row.isCurrentWeek) tagParts.push(t("stats.weekly.tagCurrent"));
+      if (row.isPersonalBest) tagParts.push(t("stats.weekly.tagBest"));
       tags.textContent = tagParts.join(" · ");
       info.append(range, tags);
 
       const record = document.createElement("span");
       record.className = "stats-weekly-record";
-      const bits = [`${row.wins}승 ${row.losses}패`, `${row.points}점`];
-      if (row.weekStreak > 1) bits.push(`🔥${row.weekStreak}일`);
-      if (row.wins > 0 && row.bestDurationMs > 0) bits.push(`⏱️${formatWeekDurationKo(row.bestDurationMs)}`);
+      const bits = [t("stats.unit.record", { wins: row.wins, losses: row.losses }), t("stats.weekly.points", { n: row.points })];
+      if (row.weekStreak > 1) bits.push(t("stats.weekly.streak", { n: row.weekStreak }));
+      if (row.wins > 0 && row.bestDurationMs > 0) bits.push(`⏱️${formatShareDuration(row.bestDurationMs)}`);
       record.textContent = bits.join(" · ");
 
       item.append(rank, info, record);
-      const streakText = row.weekStreak > 1 ? `, 주간 최고 ${row.weekStreak}일 연속` : "";
+      const streakText = row.weekStreak > 1 ? t("stats.weekly.rowStreak", { n: row.weekStreak }) : "";
       item.setAttribute(
         "aria-label",
-        `${row.rank}위: ${formatWeekRangeLabel(row.startKey, row.endKey)}${row.isCurrentWeek ? " (이번 주)" : ""}${row.isPersonalBest ? " (최고 기록 주)" : ""}. ${row.wins}승 ${row.losses}패, ${row.points}점${streakText}.`
+        t("stats.weekly.rowAria", {
+          rank: row.rank,
+          range: formatWeekRangeLabel(row.startKey, row.endKey),
+          current: row.isCurrentWeek ? t("stats.weekly.rowCurrent") : "",
+          best: row.isPersonalBest ? t("stats.weekly.rowBest") : "",
+          wins: row.wins,
+          losses: row.losses,
+          points: row.points,
+          streak: streakText,
+        })
       );
       return item;
     });
@@ -6909,8 +7135,8 @@ function renderWeeklyLeaderboard(todayKey) {
   }
   if (refs.statsWeeklySrSummary) {
     refs.statsWeeklySrSummary.textContent = view.hasHistory
-      ? `내 데일리 기록으로 만든 개인 주간 순위입니다. 최근 8주 중 ${view.playedWeeks}주를 플레이했습니다.`
-      : "아직 주간 기록이 없습니다.";
+      ? t("stats.weekly.srSummary", { n: view.playedWeeks })
+      : t("stats.weekly.srEmpty");
   }
   if (refs.statsWeeklyShareBtn) {
     refs.statsWeeklyShareBtn.disabled = !view.hasHistory;
@@ -6922,10 +7148,10 @@ async function shareWeeklyResult() {
   const view = buildWeeklyLeaderboardView(dailyResultsCache, todayKey, 8);
   const currentRow = view.rows.find((row) => row.isCurrentWeek);
   if (!currentRow || currentRow.played === 0) {
-    setFlashMessage("이번 주 데일리 챌린지를 플레이하면 주간 기록을 공유할 수 있습니다.");
+    setFlashMessage(t("stats.weekly.shareUnavailable"));
     return;
   }
-  const text = formatWeeklyShareText({
+  const text = composeWeeklyShareText({
     weekKey: currentRow.weekKey,
     wins: currentRow.wins,
     played: currentRow.played,
@@ -6940,8 +7166,8 @@ async function shareWeeklyResult() {
   const copied = await writeToClipboard(text);
   setFlashMessage(
     copied
-      ? "이번 주 기록을 클립보드에 복사했습니다. 붙여넣기로 공유하세요."
-      : "클립보드 복사에 실패했습니다. 브라우저 권한을 확인해 주세요."
+      ? t("stats.weekly.shareCopied")
+      : t("share.copyFailed")
   );
 }
 
@@ -6952,17 +7178,20 @@ function renderStatsModal() {
 
   if (refs.statsSummaryGrid) {
     const items = [
-      buildStatsSummaryItem("현재 연속", `${summary.daily.streak.current}일`),
-      buildStatsSummaryItem("최고 연속", `${summary.daily.streak.best}일`),
-      buildStatsSummaryItem("데일리 플레이", `${summary.daily.played}일`),
-      buildStatsSummaryItem("데일리 승률", summary.daily.played ? `${summary.daily.winRate}%` : "—"),
-      buildStatsSummaryItem("솔로 전적", summary.solo.games ? `${summary.solo.wins}승 ${summary.solo.games - summary.solo.wins}패` : "—"),
+      buildStatsSummaryItem(t("stats.summary.currentStreak"), formatDayCount(summary.daily.streak.current)),
+      buildStatsSummaryItem(t("stats.summary.bestStreak"), formatDayCount(summary.daily.streak.best)),
+      buildStatsSummaryItem(t("stats.summary.dailyPlayed"), formatDayCount(summary.daily.played)),
+      buildStatsSummaryItem(t("stats.summary.dailyWinRate"), summary.daily.played ? `${summary.daily.winRate}%` : "—"),
+      buildStatsSummaryItem(
+        t("stats.summary.soloRecord"),
+        summary.solo.games ? t("stats.unit.record", { wins: summary.solo.wins, losses: summary.solo.games - summary.solo.wins }) : "—"
+      ),
     ];
     const difficultyParts = Object.entries(summary.solo.byDifficulty)
       .filter(([, record]) => record.games > 0)
       .map(([key, record]) => `${statsDifficultyLabel(key)} ${record.wins}/${record.games}`);
     if (difficultyParts.length > 0) {
-      items.push(buildStatsSummaryItem("난이도별", difficultyParts.join(" · ")));
+      items.push(buildStatsSummaryItem(t("stats.summary.byDifficulty"), difficultyParts.join(" · ")));
     }
     refs.statsSummaryGrid.replaceChildren(...items);
   }
@@ -6977,10 +7206,16 @@ function renderStatsModal() {
         cell.className = `stats-cell ${day.status}${day.isToday ? " today" : ""}`;
         const [, month, dayOfMonth] = day.dateKey.split("-");
         const statusLabel =
-          day.status === "won" ? "데일리 승리" : day.status === "lost" ? "데일리 패배" : day.status === "future" ? "" : "미플레이";
+          day.status === "won"
+            ? t("stats.calendar.won")
+            : day.status === "lost"
+              ? t("stats.calendar.lost")
+              : day.status === "future"
+                ? ""
+                : t("stats.calendar.none");
         cell.setAttribute(
           "aria-label",
-          `${Number(month)}월 ${Number(dayOfMonth)}일${day.isToday ? " (오늘)" : ""}${statusLabel ? `: ${statusLabel}` : ""}`
+          `${formatMonthDayLabel(month, dayOfMonth)}${day.isToday ? t("stats.calendar.today") : ""}${statusLabel ? `: ${statusLabel}` : ""}`
         );
         cell.title = cell.getAttribute("aria-label");
         cells.push(cell);
@@ -6989,7 +7224,7 @@ function renderStatsModal() {
     refs.statsCalendarGrid.replaceChildren(...cells);
     refs.statsCalendarGrid.setAttribute(
       "aria-label",
-      `최근 12주 데일리 캘린더. 현재 ${summary.daily.streak.current}일 연속, 최고 ${summary.daily.streak.best}일.`
+      t("stats.calendar.gridAria", { current: summary.daily.streak.current, best: summary.daily.streak.best })
     );
   }
   if (refs.statsCalendarMonths) {
@@ -6997,7 +7232,7 @@ function renderStatsModal() {
       const span = document.createElement("span");
       span.className = "stats-month-label";
       span.style.gridColumnStart = String(columnIndex + 1);
-      span.textContent = `${month}월`;
+      span.textContent = t(`stats.month.${Number(month)}`);
       return span;
     });
     refs.statsCalendarMonths.style.setProperty("--stats-weeks", String(calendar.columns.length));
@@ -7021,8 +7256,15 @@ function renderStatsModal() {
   }
   if (refs.statsSrSummary) {
     refs.statsSrSummary.textContent = hasAnyHistory
-      ? `데일리 ${summary.daily.played}일 플레이, ${summary.daily.wins}승, 현재 ${summary.daily.streak.current}일 연속, 최고 ${summary.daily.streak.best}일. 솔로 ${summary.solo.wins}승 ${summary.solo.games - summary.solo.wins}패.`
-      : "아직 기록이 없습니다.";
+      ? t("stats.srSummary", {
+          played: summary.daily.played,
+          wins: summary.daily.wins,
+          current: summary.daily.streak.current,
+          best: summary.daily.streak.best,
+          soloWins: summary.solo.wins,
+          soloLosses: summary.solo.games - summary.solo.wins,
+        })
+      : t("stats.srEmpty");
   }
 }
 
@@ -7149,7 +7391,7 @@ function applyCosmeticSelection() {
 }
 
 async function shareProgressionResult() {
-  const text = formatProgressionShareText({
+  const text = composeProgressionShareText({
     level: progressionCache.level,
     rating: progressionCache.rating,
     wins: progressionCache.wins,
@@ -7333,7 +7575,7 @@ function renderStatsMetaSection() {
 // text (ko composed by the pure formatMetaProfileShareText; en via i18n). Mirrors shareProgression.
 async function shareMetaProfile() {
   const view = currentHomeMetaView();
-  const text = formatMetaProfileShareText({
+  const text = composeMetaProfileShareText({
     level: view.level,
     rating: view.rating,
     rankTitleKo: activeLocale() === "en" ? view.rankTitle.en : view.rankTitle.ko,
@@ -7406,7 +7648,7 @@ bindReplayControllerContext({
   safeLocalStorage,
   validateReplayRecord,
   replayGame,
-  analyzeReplay,
+  analyzeReplayAsync: botWorker.analyzeReplay,
   encodeReplayString,
   decodeReplayString,
   getStoredReplays: () => storedReplaysCache,
@@ -7470,7 +7712,7 @@ function extractJoinCodeFromText(value = "") {
 async function handleJoinCodePaste() {
   if (!refs.joinCode) return;
   if (!navigator.clipboard || typeof navigator.clipboard.readText !== "function") {
-    setFlashMessage("이 브라우저는 클립보드 읽기를 지원하지 않습니다.");
+    setFlashMessage(t("join.paste.unsupported"));
     return;
   }
 
@@ -7478,18 +7720,18 @@ async function handleJoinCodePaste() {
   try {
     pasted = await navigator.clipboard.readText();
   } catch {
-    setFlashMessage("클립보드 권한이 없어 붙여넣기를 불러올 수 없습니다.");
+    setFlashMessage(t("join.paste.denied"));
     return;
   }
 
   const next = extractJoinCodeFromText(pasted);
   if (!next) {
-    setFlashMessage("클립보드에 유효한 방 코드(4~6자리 영문/숫자)가 없습니다.");
+    setFlashMessage(t("join.paste.invalid"));
     return;
   }
   refs.joinCode.value = next;
   handleJoinCodeInput();
-  setFlashMessage(`방 코드를 붙여넣었습니다: ${next}`);
+  setFlashMessage(t("join.paste.done", { code: next }));
   if (typeof refs.joinCode.focus === "function") {
     refs.joinCode.focus();
   }
@@ -7506,7 +7748,7 @@ function handleJoinCodePasteFromClipboard(event) {
   event.preventDefault();
   refs.joinCode.value = next;
   handleJoinCodeInput();
-  setFlashMessage(`방 코드를 붙여넣었습니다: ${next}`);
+  setFlashMessage(t("join.paste.done", { code: next }));
   if (typeof refs.joinCode.focus === "function") {
     refs.joinCode.focus();
   }
@@ -7558,28 +7800,28 @@ function updateWelcomeModePanel() {
   if (!refs.welcomeModeBanner || !refs.welcomeModeSteps) return;
   const isStatic = isOfflineOnlyRuntime();
   refs.welcomeModeBanner.textContent = isStatic
-    ? "정적판: 오프라인 솔로만 (멀티 서버 없이 즉시 시작)"
-    : "실시간 멀티플레이: 서버에 연결해 방/초대로 함께 플레이";
-  const stepA = isStatic ? "내 이름 입력" : "방 만들기";
-  const stepB = isStatic ? "바로 솔로 또는 오늘의 챌린지 시작" : "코드/링크 공유 후 친구 초대";
+    ? t("welcome.banner.static")
+    : t("welcome.banner.live");
+  const stepA = isStatic ? t("welcome.step.enterName") : t("welcome.step.createRoom");
+  const stepB = isStatic ? t("welcome.step.soloOrDaily") : t("welcome.step.invite");
   refs.welcomeModeSteps.replaceChildren(
-    ...[stepA, stepB, "도움말 확인"].map((text, index) => {
+    ...[stepA, stepB, t("welcome.step.checkHelp")].map((text, index) => {
       const node = document.createElement("li");
-      node.textContent = `${index + 1}단계: ${text}`;
+      node.textContent = t("welcome.step", { n: index + 1, step: text });
       return node;
     })
   );
   if (refs.gatewayModeHint) {
     refs.gatewayModeHint.textContent = isStatic
-      ? "게임 모드: 오프라인 솔로 (서버 연결 없이 즉시 플레이)"
-      : "게임 모드: 실시간 멀티플레이 (초대/입장 시 동시 대전 가능)";
+      ? t("gateway.modeHint.static")
+      : t("gateway.modeHint.live");
   }
   if (refs.welcomeRejoinBtn) {
     const rejoinCode = getWelcomeRejoinRoomCode();
     refs.welcomeRejoinBtn.hidden = !rejoinCode;
     refs.welcomeRejoinBtn.textContent = rejoinCode
-      ? `직전 방 ${rejoinCode} 이어하기`
-      : "직전 방으로 이어하기";
+      ? t("welcome.rejoinCode", { code: rejoinCode })
+      : t("welcome.rejoin");
   }
 }
 
@@ -7599,12 +7841,12 @@ refs.homeDifficultySelect?.addEventListener("change", () => {
 refs.welcomeRejoinBtn?.addEventListener("click", () => {
   const rejoinCode = getWelcomeRejoinRoomCode();
   if (!rejoinCode || isOfflineOnlyRuntime()) {
-    setFlashMessage("직전 방 이어보기는 실시간 멀티플레이에서만 가능합니다.");
+    setFlashMessage(t("welcome.rejoinStaticOnly"));
     render();
     return;
   }
   if (!clientState.socketReady) {
-    setFlashMessage("서버 연결이 끊겼습니다. 잠시 후 자동으로 재연결됩니다.");
+    setFlashMessage(t("conn.lostReconnecting"));
     render();
     return;
   }
@@ -7656,7 +7898,7 @@ document.addEventListener("keydown", trapHelpFocus, true);
 refs.offlineRetryBtn?.addEventListener("click", forceReconnectNow);
 refs.offlineFallbackSoloBtn?.addEventListener("click", () => {
   if (!canFallbackToOfflineSolo()) {
-    setFlashMessage("현재 진행 중인 게임에서는 바로 오프라인 솔로로 전환할 수 없습니다.");
+    setFlashMessage(t("banner.offline.fallbackBlocked"));
     return;
   }
   startOfflineSolo();
@@ -7692,10 +7934,10 @@ window.addEventListener("offline", () => {
   clientState.reconnectPaused = false;
   clientState.reconnectDelayMs = 0;
   clearReconnectCountdownTimer();
-  refs.connectionIndicator.textContent = "오프라인 · 네트워크 확인 중";
-  showOfflineBanner("네트워크가 일시적으로 끊겼습니다. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.", {
+  refs.connectionIndicator.textContent = t("conn.offlineChecking");
+  showOfflineBanner(t("banner.offline.network"), {
     offline: true,
-    buttonLabel: "지금 다시 시도",
+    buttonLabel: t("banner.offline.retry"),
     showOfflineFallback: canFallbackToOfflineSolo(),
   });
   if (clientState.socket && clientState.socket.readyState === WebSocket.OPEN) {
@@ -7834,7 +8076,7 @@ window.addEventListener("appinstalled", () => {
   clientState.appInstalled = true;
   clientState.deferredInstallPrompt = null;
   updateInstallButton();
-  setFlashMessage("Sequence Arena가 설치되었습니다.");
+  setFlashMessage(t("install.installed"));
   render();
 });
 
@@ -7856,9 +8098,9 @@ function announceBoardCursorCell() {
     return;
   }
   const cellId = targets[clientState.keyboardBoardIndex] ?? targets[0];
-  const label = clientState.game?.board?.[cellId]?.label || "빈 칸";
+  const label = clientState.game?.board?.[cellId]?.label || t("announce.emptyCell");
   announcePolite(
-    `${label} 칸 선택, 가능한 ${targets.length}칸 중 ${clientState.keyboardBoardIndex + 1}번째. Enter나 Space로 놓습니다.`
+    t("announce.boardCursor", { cell: label, n: targets.length, i: clientState.keyboardBoardIndex + 1 })
   );
 }
 
@@ -7878,9 +8120,12 @@ function announceHandCard() {
   const team = yourPlayer()?.team;
   const playable = Boolean(team) && getLegalTargets(clientState.game, card, team).length > 0;
   announcePolite(
-    `${card.label}, 손패 ${hand.length}장 중 ${clientState.keyboardHandIndex + 1}번째. ${
-      playable ? "놓을 수 있는 카드입니다. Enter로 선택하세요." : "지금은 놓을 칸이 없습니다."
-    }`
+    t("announce.handCard", {
+      card: card.label,
+      n: hand.length,
+      i: clientState.keyboardHandIndex + 1,
+      state: playable ? t("announce.handCardPlayable") : t("announce.handCardDead"),
+    })
   );
 }
 
@@ -8047,7 +8292,7 @@ document.addEventListener("keydown", (event) => {
   if (key === "c" && !event.ctrlKey && !event.metaKey && !event.altKey && clientState.roomCode && !clientState.localMode) {
     event.preventDefault();
     copyRoomLink().catch(() => {
-      setFlashMessage("초대 링크 복사에 실패했습니다.");
+      setFlashMessage(t("share.copyLinkFailed"));
       render();
     });
     return;
@@ -8266,7 +8511,7 @@ window.sequenceTest = {
     game.phase = "finished";
     game.winner = winner === "B" ? "B" : "A";
     localSoloRuntime.markFinishedIfNeeded();
-    localSoloRuntime.emit(`${game.winner === "A" ? "루비" : "코발트"} 팀 승리!`);
+    localSoloRuntime.emit(t("victory.winnerFlash", { team: TEAM_LABELS[game.winner] }));
     return true;
   },
 };
@@ -8310,7 +8555,7 @@ if ("serviceWorker" in navigator) {
     // The flash message stays as a visible secondary signal for users who dismiss the banner
     // by tabbing away — the banner is the primary CTA but a single mechanism risks missing
     // users on screen readers that announce only one polite live region at a time.
-    const message = "새 버전이 설치되었습니다. 새로고침하면 최신 기능을 사용할 수 있습니다.";
+    const message = t("banner.update.text");
     setFlashMessage(message);
     announceAssertive(message);
   });
@@ -8333,9 +8578,7 @@ let protocolWarningShown = false;
 function warnProtocolMismatch(serverVersion) {
   if (protocolWarningShown) return;
   protocolWarningShown = true;
-  setFlashMessage(
-    `새 버전이 배포되었습니다(서버 프로토콜 ${serverVersion}, 현재 ${CLIENT_PROTOCOL_VERSION}). 페이지를 새로고침하면 최신 기능을 사용할 수 있습니다.`
-  );
+  setFlashMessage(t("banner.update.protocol", { server: serverVersion, client: CLIENT_PROTOCOL_VERSION }));
   // Reuse the SW update banner — protocol mismatch and "new SW installed" both mean
   // "client code is stale, please refresh", so showing two competing UX surfaces would
   // dilute the signal. The persistent banner with a "지금 새로고침" button is the
@@ -8348,7 +8591,7 @@ function warnProtocolMismatch(serverVersion) {
     // try/catch covers the rare path where this fires during module init.
   }
   try {
-    announceAssertive("서버가 업데이트되었습니다. 페이지를 새로고침하세요.");
+    announceAssertive(t("banner.update.announce"));
   } catch {
     // announcePolite/Assertive may not be ready in very early boot; ignore.
   }
@@ -8538,11 +8781,30 @@ printConsoleBanner();
 
 observeWebVitals();
 
+// The help-modal build label is fetched once at boot; its state is kept so applyLocale() can
+// repaint it in the other language. kind: "checking" | "static" | "version" | "error".
+const buildVersionState = { kind: "checking", version: "" };
+
+function renderBuildVersion() {
+  const target = document.getElementById("help-build-version");
+  if (!target) return;
+  if (buildVersionState.kind === "static") {
+    target.textContent = t("conn.staticBuild");
+  } else if (buildVersionState.kind === "version") {
+    target.textContent = t("help.build.version", { hash: buildVersionState.version.slice(0, 8) });
+  } else if (buildVersionState.kind === "error") {
+    target.textContent = t("help.build.error");
+  } else {
+    target.textContent = t("help.build.checking");
+  }
+}
+
 async function fetchBuildVersion() {
   const target = document.getElementById("help-build-version");
   if (!target) return;
   if (isStaticPagesHost()) {
-    target.textContent = "GitHub Pages 정적판";
+    buildVersionState.kind = "static";
+    renderBuildVersion();
     target.setAttribute("data-build-version", "github-pages-static");
     return;
   }
@@ -8555,10 +8817,13 @@ async function fetchBuildVersion() {
     if (!response.ok) throw new Error(`healthz ${response.status}`);
     const payload = await response.json();
     const version = typeof payload.version === "string" ? payload.version : "unknown";
-    target.textContent = `빌드 ${version.slice(0, 8)}`;
+    buildVersionState.kind = "version";
+    buildVersionState.version = version;
+    renderBuildVersion();
     target.setAttribute("data-build-version", version);
   } catch {
-    target.textContent = "빌드 정보를 가져오지 못했습니다.";
+    buildVersionState.kind = "error";
+    renderBuildVersion();
   }
 }
 
@@ -8608,6 +8873,7 @@ bindNetClientContext({
   markPlayerActionTempo,
   applyQueueStatus,
   applyMatchFound,
+  engineText,
 });
 
 // Must run AFTER bindNetClientContext(): it calls net-client helpers (clearReconnectCountdownTimer,
