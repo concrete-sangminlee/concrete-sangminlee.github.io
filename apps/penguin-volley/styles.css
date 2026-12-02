@@ -7,13 +7,18 @@
     --sun: #ffcc33;
     --card: rgba(255, 255, 255, 0.94);
     --font: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", Roboto, sans-serif;
+    --shell-1: #2f86c8;
+    --shell-2: #12355a;
+    --shell-3: #0b2440;
     --touch-h: 0px;
 }
+:root[data-arena="sunset"] { --shell-1: #df7468; --shell-2: #783f67; --shell-3: #2b234a; }
+:root[data-arena="night"] { --shell-1: #263a73; --shell-2: #101b42; --shell-3: #070f29; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
 body {
-    background: radial-gradient(120% 90% at 50% 0%, #2f86c8 0%, #12355a 70%, #0b2440 100%);
+    background: radial-gradient(120% 90% at 50% 0%, var(--shell-1) 0%, var(--shell-2) 70%, var(--shell-3) 100%);
     color: var(--ink);
     font-family: var(--font);
     -webkit-font-smoothing: antialiased;
@@ -125,7 +130,10 @@ h2 { font-size: 1.5rem; font-weight: 850; }
 .records ul { list-style: none; padding: 0; }
 .link { min-height: 32px; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--ink-2); font: 600 0.82rem var(--font); text-decoration: underline; cursor: pointer; }
 .record { margin: -6px 0 12px; color: #744700; font-weight: 800; }
-.record:empty { display: none; }
+.set-detail { min-height: 1.2em; margin: -8px 0 12px; color: var(--ink-2); font-size: 0.88rem; font-weight: 700; }
+.result-actions { display: flex; justify-content: center; gap: 8px; margin: 0 0 10px; }
+.result-actions .btn { min-height: 36px; padding: 0 13px; font-size: 0.84rem; }
+.record:empty, .set-detail:empty { display: none; }
 #install-help-text { margin: 10px 0 16px; line-height: 1.55; color: var(--ink-2); }
 
 /* ---------------------------------------------------------------- HUD */
@@ -145,6 +153,9 @@ h2 { font-size: 1.5rem; font-weight: 850; }
 }
 .hud-btn svg { width: 20px; height: 20px; fill: none; stroke: var(--ink); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
 .hud-btn.hud-right { left: auto; right: 10px; }
+.replay-skip { left: 50%; width: auto; min-width: 112px; padding: 0 14px; border-radius: 999px; transform: translateX(-50%); font: 750 0.8rem var(--font); }
+.replay-badge { position: absolute; top: 56px; left: 50%; z-index: 5; margin: 0; padding: 5px 10px; transform: translateX(-50%); border-radius: 999px; background: rgba(31,42,60,.82); color: #fff; font-size: .75rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+.is-replay .touch, .is-replay #pause-btn, .is-replay .hud-right { visibility: hidden; }
 .is-playing .hud-btn { display: grid; }
 .toast {
     position: absolute;
@@ -208,6 +219,10 @@ html.is-rotated .playfield {
         -webkit-user-select: none;
     }
     body:not(.is-playing) .touch { visibility: hidden; }
+    /* Left-handed: actions on the left, mirrored so Hit stays outermost. The
+       move pad keeps its left/right order. */
+    .touch.is-left-handed { flex-direction: row-reverse; }
+    .touch.is-left-handed .pad:last-child { flex-direction: row-reverse; }
     .pad { display: flex; align-items: flex-end; gap: 10px; pointer-events: auto; }
     .touch button {
         width: clamp(64px, 11vmax, 84px);
@@ -253,6 +268,8 @@ html.is-rotated .playfield {
     .setup, .howto { margin-top: 5px; }
     .setup > summary, .howto summary { min-height: 28px; line-height: 28px; }
     .opts { gap: 5px; margin: 5px 0; }
+    .opt-help { display: none; }
+    .result-actions { margin-bottom: 6px; }
     .seg button { min-height: 30px; }
     .card-small .modes { grid-template-columns: 1fr; }
 }

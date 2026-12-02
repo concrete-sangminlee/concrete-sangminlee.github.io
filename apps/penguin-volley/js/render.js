@@ -4,11 +4,18 @@ import { W, H, GROUND, NET, BALL_R } from './physics.js';
 
 const SCARF = ['#2f7de1', '#e2483d'];
 const FONT = 'system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", Roboto, sans-serif';
+const ARENAS = new Set(['ice', 'sunset', 'night']);
+// Score labels and empty pips: dark on the day skies, light on the night sky.
+const INK = {
+    day: { label: '#35506a', empty: 'rgba(53,80,106,0.25)' },
+    night: { label: '#eaf4ff', empty: 'rgba(234,244,255,0.32)' },
+};
 
 export function createRenderer(canvas) {
     const ctx = canvas.getContext('2d');
     let scale = 1;
     let bg = null;
+    let arena = 'ice';
 
     function resize() {
         // Layout width, not the on-screen box: the game may be rotated 90° on phones.
@@ -18,7 +25,14 @@ export function createRenderer(canvas) {
         canvas.width = w;
         canvas.height = Math.round(w * H / W);
         scale = canvas.width / W;
-        bg = drawBackground(canvas.width, canvas.height, scale);
+        bg = drawBackground(canvas.width, canvas.height, scale, arena);
+    }
+
+    function setTheme(next) {
+        const value = ARENAS.has(next) ? next : 'ice';
+        if (value === arena && bg) return;
+        arena = value;
+        bg = drawBackground(canvas.width, canvas.height, scale, arena);
     }
 
     function draw(s) {
@@ -40,8 +54,9 @@ export function createRenderer(canvas) {
         if (s.trail?.length) drawTrail(ctx, s.trail);
         if (!s.hideBall) drawBall(ctx, b, s.squash);
         if (s.scores) {
-            drawScore(ctx, s);
-            if (s.maxTouches) drawTouches(ctx, s.world.ball, s.maxTouches);
+            const ink = arena === 'night' ? INK.night : INK.day;
+            drawScore(ctx, s, ink);
+            if (s.maxTouches) drawTouches(ctx, s.world.ball, s.maxTouches, !!s.sets, ink);
         }
         if (s.message) drawMessage(ctx, s.message, s.messageAge, s.hint);
         if (s.flash > 0) {
@@ -51,10 +66,10 @@ export function createRenderer(canvas) {
         }
     }
 
-    return { resize, draw };
+    return { resize, draw, setTheme };
 }
 
-function drawBackground(w, h, scale) {
+function drawBackground(w, h, scale, arena = 'ice') {
     const c = document.createElement('canvas');
     c.width = w;
     c.height = h;
@@ -111,7 +126,37 @@ function drawBackground(w, h, scale) {
     g.moveTo(0, GROUND - 5);
     g.lineTo(W, GROUND - 5);
     g.stroke();
+    applyArena(g, arena);
     return c;
+}
+
+function applyArena(g, arena) {
+    if (arena === 'ice') return;
+    g.save();
+    if (arena === 'sunset') {
+        const glow = g.createLinearGradient(0, 0, 0, H);
+        glow.addColorStop(0, 'rgba(255, 119, 88, 0.38)');
+        glow.addColorStop(0.58, 'rgba(255, 191, 105, 0.2)');
+        glow.addColorStop(1, 'rgba(112, 53, 91, 0.18)');
+        g.fillStyle = glow;
+        g.fillRect(0, 0, W, H);
+    } else if (arena === 'night') {
+        // Moonlit rather than dark: the penguins' dark backs must stay visible
+        // against the sky and sea, and the floor stays light.
+        g.fillStyle = 'rgba(5, 18, 55, 0.5)';
+        g.fillRect(0, 0, W, GROUND - 6);
+        g.fillStyle = 'rgba(5, 18, 55, 0.18)';
+        g.fillRect(0, GROUND - 6, W, H - GROUND + 6);
+        g.fillStyle = 'rgba(255,255,220,0.9)';
+        for (let i = 0; i < 34; i++) {
+            const x = (i * 137 + 41) % W;
+            const y = (i * 71 + 29) % 235;
+            g.beginPath();
+            g.arc(x, y, i % 5 === 0 ? 1.7 : 1, 0, Math.PI * 2);
+            g.fill();
+        }
+    }
+    g.restore();
 }
 
 function poly(g, pts) {
@@ -204,13 +249,13 @@ function drawServeAim(g, ball, side, t) {
 }
 
 /** Competitive-rule touch counter under the score of the side in possession. */
-function drawTouches(g, ball, max) {
+function drawTouches(g, ball, max, hasSets = false, ink = INK.day) {
     if (ball.lastSide < 0 || ball.touches < 1) return;
     const x = ball.lastSide === 0 ? W * 0.25 : W * 0.75;
     g.save();
-    g.translate(x - (max - 1) * 8, 93);
+    g.translate(x - (max - 1) * 8, hasSets ? 110 : 93);
     for (let i = 0; i < max; i++) {
-        g.fillStyle = i < ball.touches ? SCARF[ball.lastSide] : 'rgba(53,80,106,0.25)';
+        g.fillStyle = i < ball.touches ? SCARF[ball.lastSide] : ink.empty;
         g.beginPath();
         g.arc(i * 16, 0, 5, 0, Math.PI * 2);
         g.fill();
@@ -287,6 +332,7 @@ function drawPenguin(g, p, t, pose) {
     g.translate(p.x, p.y);
     g.scale(p.face, 1);
     const moving = p.state === 'ground' && Math.abs(p.vx) > 0.1;
+    const swinging = p.state === 'ground' && p.swing > 0;
     let lift = 0;
     if (p.state === 'dive') {
         g.translate(0, -18);
@@ -299,6 +345,7 @@ function drawPenguin(g, p, t, pose) {
         g.translate(0, 18 * k);
     } else {
         if (moving) g.rotate(Math.sin(t * 0.45) * 0.1);
+        if (swinging) g.rotate(-0.08 + Math.sin((10 - p.swing) * 0.55) * 0.1);
         if (pose === 'win') lift = Math.abs(Math.sin(t * 0.12)) * 18;
         const sq = p.squash || 0;
         const air = p.state === 'air' ? Math.min(0.08, Math.abs(p.vy) * 0.006) : 0;
@@ -378,7 +425,7 @@ function drawPenguin(g, p, t, pose) {
     g.fill();
 
     // front flipper
-    const flapFront = pose === 'win' ? -2.6 : spiking ? -2.5 : p.state === 'dive' ? -1.2 : pose === 'lose' ? 0.05 : 0.25 + (moving ? Math.sin(t * 0.45) * 0.2 : 0);
+    const flapFront = pose === 'win' ? -2.6 : spiking ? -2.5 : swinging ? -1.8 + p.swing * 0.12 : p.state === 'dive' ? -1.2 : pose === 'lose' ? 0.05 : 0.25 + (moving ? Math.sin(t * 0.45) * 0.2 : 0);
     // near flipper sits on the dark side of the body, behind the belly
     flipper(g, -15, -54, flapFront, '#2a374c');
     g.restore();
@@ -406,7 +453,7 @@ function drawParticles(g, list) {
     g.globalAlpha = 1;
 }
 
-function drawScore(g, s) {
+function drawScore(g, s, ink = INK.day) {
     g.textAlign = 'center';
     g.textBaseline = 'alphabetic';
     for (const side of [0, 1]) {
@@ -418,8 +465,16 @@ function drawScore(g, s) {
         g.fillStyle = SCARF[side];
         g.fillText(String(s.scores[side]), x, 58);
         g.font = `700 14px ${FONT}`;
-        g.fillStyle = '#35506a';
+        g.fillStyle = ink.label;
         g.fillText(s.labels[side], x, 78);
+        if (s.sets) {
+            for (let i = 0; i < 2; i++) {
+                g.fillStyle = i < s.sets[side] ? SCARF[side] : ink.empty;
+                g.beginPath();
+                g.arc(x - 7 + i * 14, 94, 4.5, 0, Math.PI * 2);
+                g.fill();
+            }
+        }
         if (s.server === side) {
             g.fillStyle = '#ffcc33';
             g.beginPath();
