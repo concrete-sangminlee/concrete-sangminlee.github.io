@@ -131,8 +131,9 @@ h2 { font-size: 1.5rem; font-weight: 850; }
 .link { min-height: 32px; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--ink-2); font: 600 0.82rem var(--font); text-decoration: underline; cursor: pointer; }
 .record { margin: -6px 0 12px; color: #744700; font-weight: 800; }
 .set-detail { min-height: 1.2em; margin: -8px 0 12px; color: var(--ink-2); font-size: 0.88rem; font-weight: 700; }
-.result-actions { display: flex; justify-content: center; gap: 8px; margin: 0 0 10px; }
-.result-actions .btn { min-height: 36px; padding: 0 13px; font-size: 0.84rem; }
+.result-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 10px; }
+.result-actions .btn { min-height: 36px; padding: 0 10px; font-size: 0.84rem; white-space: nowrap; }
+.result-actions:has(> [hidden]) > .btn { grid-column: 1 / -1; } /* one action: full width */
 .record:empty, .set-detail:empty { display: none; }
 #install-help-text { margin: 10px 0 16px; line-height: 1.55; color: var(--ink-2); }
 

@@ -147,6 +147,22 @@ function applyArena(g, arena) {
         g.fillRect(0, 0, W, GROUND - 6);
         g.fillStyle = 'rgba(5, 18, 55, 0.18)';
         g.fillRect(0, GROUND - 6, W, H - GROUND + 6);
+        // The sun becomes a pale moon with a crescent shadow.
+        g.fillStyle = 'rgba(220, 232, 255, 0.16)';
+        g.beginPath();
+        g.arc(660, 70, 50, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = '#eef3ff';
+        g.beginPath();
+        g.arc(660, 70, 30, 0, Math.PI * 2);
+        g.fill();
+        g.save();
+        g.clip(); // the moon disc just drawn
+        g.fillStyle = '#6a89ab'; // the sky plus halo at this height
+        g.beginPath();
+        g.arc(674, 62, 26, 0, Math.PI * 2);
+        g.fill();
+        g.restore();
         g.fillStyle = 'rgba(255,255,220,0.9)';
         for (let i = 0; i < 34; i++) {
             const x = (i * 137 + 41) % W;
