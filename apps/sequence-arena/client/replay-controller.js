@@ -104,7 +104,7 @@ export function savePendingReplay() {
 // labels tinted by chip team. Deliberately simple (not the full canvas) so playback stays
 // self-contained and SAST-safe.
 function renderReplaySnapshot() {
-  const { refs, BOARD_SIZE } = host;
+  const { refs, BOARD_SIZE, t } = host;
   if (!activeReplayPlayback || !refs.replayPlayerBoard) return;
   const snapshot = activeReplayPlayback.snapshots[activeReplayPlayback.index];
   const total = activeReplayPlayback.snapshots.length;
@@ -118,6 +118,7 @@ function renderReplaySnapshot() {
     else if (cell.chip === "B") className += " cobalt";
     if (cell.seqCount > 0) className += " locked";
     if (cell.id === snapshot.lastPlacedCellId) className += " last";
+    if (!cell.corner && !cell.chip && /[♥♦]$/.test(cell.label || "")) className += " red";
     div.className = className;
     div.textContent = cell.corner ? "★" : cell.label;
     return div;
@@ -134,8 +135,8 @@ function renderReplaySnapshot() {
   const scores = snapshot.scores || { A: 0, B: 0 };
   const statusText =
     snapshot.winner && activeReplayPlayback.index === total - 1
-      ? `${snapshot.winner === "A" ? "루비 팀" : "코발트 팀"} 승리 · Ruby ${scores.A} : ${scores.B} Cobalt`
-      : `${activeReplayPlayback.index}수 진행 · Ruby ${scores.A} : ${scores.B} Cobalt`;
+      ? `${t("victory.winner", { team: t(snapshot.winner === "A" ? "status.rubyTeam" : "status.cobaltTeam") })} · ${t("victory.score", { a: scores.A, b: scores.B })}`
+      : `${t("replay.progress", { n: activeReplayPlayback.index })} · ${t("victory.score", { a: scores.A, b: scores.B })}`;
   if (refs.replayPlayerStatus) {
     refs.replayPlayerStatus.textContent = statusText;
   }

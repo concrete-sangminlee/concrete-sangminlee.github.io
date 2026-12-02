@@ -110,6 +110,8 @@ const STORAGE_KEYS = {
   hapticsMuted: "sequence-arena-haptics-muted",
   soundVolume: "sequence-arena-sound-volume",
   hapticsIntensity: "sequence-arena-haptics-intensity",
+  // One-time repair marker for the volume/intensity values the null→0 bug persisted (below).
+  feedbackLevelsRepaired: "sequence-arena-feedback-levels-v2",
   joinAsSpectator: "sequence-arena-join-as-spectator",
   turnNotifications: "sequence-arena-turn-notifications",
   preferredTeamSize: "sequence-arena-preferred-team-size",
@@ -605,6 +607,11 @@ let activeModeContext = null;
 
 function readPercentPreference(key, fallback, min = 0, max = 100) {
   const raw = safeLocalStorage.get(key);
+  // A missing key is null and Number(null) is 0, which used to turn every first visit into
+  // volume 0 / intensity 0: no sound and no vibration at all although both toggles read ON.
+  if (raw == null || String(raw).trim() === "") {
+    return fallback;
+  }
   const numeric = Number(raw);
   if (!Number.isFinite(numeric)) {
     return fallback;
@@ -636,6 +643,17 @@ const normalizedPersistedRoomCode = sanitizeRoomCodeCandidate(persistedRoomCode)
 const initialFlashMessage = hasMalformedRoomParam
   ? "방 코드 링크 형식이 올바르지 않습니다. 새로 입장해서 시작해 주세요."
   : "방을 만들거나 받은 코드로 입장하세요.";
+// saveSessionMeta() then persisted those zeros, so every player who never opened the help
+// sliders has "0" / "0" stored. Both at exactly 0 is that bug's signature (the sliders are
+// separate and each defaults to 70), so restore the defaults once; muting stays on the
+// sound / haptics switches, which this does not touch.
+if (!safeLocalStorage.get(STORAGE_KEYS.feedbackLevelsRepaired)) {
+  if (safeLocalStorage.get(STORAGE_KEYS.soundVolume) === "0" && safeLocalStorage.get(STORAGE_KEYS.hapticsIntensity) === "0") {
+    safeLocalStorage.remove(STORAGE_KEYS.soundVolume);
+    safeLocalStorage.remove(STORAGE_KEYS.hapticsIntensity);
+  }
+  safeLocalStorage.set(STORAGE_KEYS.feedbackLevelsRepaired, "true");
+}
 const startupFeedbackSettings = {
   soundVolume: readPercentPreference(STORAGE_KEYS.soundVolume, 70),
   hapticsIntensity: readPercentPreference(STORAGE_KEYS.hapticsIntensity, 70),
@@ -678,6 +696,9 @@ const clientState = {
   botThinkingStartedAt: 0,
   botThinkingTickerId: null,
   botDifficulty: normalizeBotDifficulty(safeLocalStorage.get(STORAGE_KEYS.preferredBotDifficulty)),
+  // Solo: a difficulty picked mid-game is kept for the next game (changing the bot mid-game
+  // would also make the saved replay disagree with the moves it re-simulates).
+  soloNextDifficulty: null,
   rematchMode: "all",
   rematchVoteSeatIndexes: [],
   rematchRequiredVotes: 0,
@@ -1472,12 +1493,23 @@ function updateTeamSizeButtons() {
 
 function updateAiModeButtons() {
   const activeMode = clientState.botDifficulty || "smart";
-  refs.aiModeLabel.textContent = botModeLabel(activeMode);
+  const nextMode = clientState.localMode ? clientState.soloNextDifficulty : null;
+  refs.aiModeLabel.textContent = nextMode
+    ? t("solo.difficultyNextLabel", { current: botModeLabel(activeMode), next: botModeLabel(nextMode) })
+    : botModeLabel(activeMode);
+  // Local solo has no host (isHost() is false there), so these were always disabled in solo.
+  const editable = clientState.localMode ? canChangeSoloDifficulty() : isHost();
   for (const button of refs.aiModeButtons) {
-    const isActive = button.dataset.aiMode === activeMode;
+    const isActive = button.dataset.aiMode === (nextMode || activeMode);
     button.setAttribute("aria-pressed", String(isActive));
-    button.disabled = !isHost();
+    button.disabled = !editable;
   }
+}
+
+// Plain solo games only: the daily challenge, the tutorial and every puzzle / mode run fix the
+// bot level on purpose.
+function canChangeSoloDifficulty() {
+  return Boolean(clientState.localMode && !clientState.dailyChallenge && !activeModeContext && localSoloRuntime?.tutorial !== true);
 }
 
 function isHost() {
@@ -1512,6 +1544,10 @@ function updateHostSettingsControls() {
 }
 
 function setBotDifficulty(mode) {
+  if (clientState.localMode) {
+    setSoloDifficulty(mode);
+    return;
+  }
   if (!mode || mode === clientState.botDifficulty) {
     return;
   }
@@ -1520,6 +1556,80 @@ function setBotDifficulty(mode) {
     type: "set_bot_difficulty",
     difficulty: mode,
   });
+}
+
+function setSoloDifficulty(mode) {
+  if (!canChangeSoloDifficulty()) return;
+  const level = normalizeBotDifficulty(mode);
+  safeLocalStorage.set(STORAGE_KEYS.preferredBotDifficulty, level);
+  if (refs.homeDifficultySelect) refs.homeDifficultySelect.value = level;
+  playSound("tap");
+  if (clientState.game?.phase === "finished") {
+    // Between games it applies at once: the finished game's replay is already recorded.
+    clientState.soloNextDifficulty = null;
+    sendSocket({ type: "set_bot_difficulty", difficulty: level });
+    return;
+  }
+  clientState.soloNextDifficulty = level === clientState.botDifficulty ? null : level;
+  setFlashMessage(clientState.soloNextDifficulty ? t("solo.difficultyNext", { level: botModeLabel(level) }) : t("solo.difficultySame"));
+  render();
+}
+
+// A solo game just ended: hand the queued difficulty to the runtime so the rematch uses it.
+function applyQueuedSoloDifficulty() {
+  const level = clientState.soloNextDifficulty;
+  if (!level || !clientState.localMode || !canChangeSoloDifficulty()) return;
+  clientState.soloNextDifficulty = null;
+  window.setTimeout(() => sendSocket({ type: "set_bot_difficulty", difficulty: level }), 0);
+}
+
+// Solo has no room to leave, so on phones (the top bar is hidden while playing) the only way
+// back to the home screen was reloading the page, and an installed app had no way at all.
+function exitLocalSolo() {
+  if (!clientState.localMode) return;
+  if (tutorialMachine.active) {
+    tutorialMachine.finish("skipped");
+  }
+  localSoloRuntime?.clearBotTimer();
+  localSoloRuntime = null;
+  activeModeContext = null;
+  pendingModeShare = null;
+  pendingReplayToSave = null;
+  hideHintCallout();
+  setGameSheetOpen(false);
+  setGamePanelsOpen(false);
+  clearBotThinkingTimer();
+  stopTargetPulseFrame();
+  clientState.localMode = false;
+  clientState.roomCode = "";
+  clientState.roomPhase = "idle";
+  clientState.yourRole = "none";
+  clientState.yourSeatIndex = null;
+  clientState.seats = [];
+  clientState.occupiedSeats = 0;
+  clientState.game = null;
+  clientState.pendingStep = null;
+  clientState.selectedCardId = null;
+  clientState.legalTargets = [];
+  clientState.keyboardBoardIndex = 0;
+  clientState.dailyChallenge = null;
+  clientState.botThinkingSeatIndex = null;
+  clientState.rematchVoteSeatIndexes = [];
+  clientState.rematchRequiredVotes = 0;
+  clientState.chatMessages = [];
+  clientState.matchHistory = [];
+  if (clientState.soloNextDifficulty) {
+    clientState.botDifficulty = clientState.soloNextDifficulty;
+    clientState.soloNextDifficulty = null;
+  }
+  updateUrlRoom();
+  setFlashMessage(t("solo.exited"));
+  playSound("tap");
+  render();
+  window.scrollTo(0, 0);
+  // The focused exit button is gone with the sheet; land keyboard / screen-reader users on the
+  // home screen's primary action instead of <body>.
+  refs.welcomeCreateBtn?.focus({ preventScroll: true });
 }
 
 function setRoomSettings(settings) {
@@ -1775,6 +1885,7 @@ function playSnapshotSound(previous) {
   }
 
   if (!previous.winner && clientState.game?.winner) {
+    applyQueuedSoloDifficulty();
     const winnerLabel = clientState.game.winner === "A" ? "루비 팀" : "코발트 팀";
     // Determine whether THIS client's player belongs to the winning team so we can pick the
     // right side of the audio/haptic story. Spectators get the neutral victory fanfare so
@@ -2240,6 +2351,10 @@ function startOfflineSolo(options = {}) {
     onSnapshot: applyRoomSnapshot,
   });
   const dateKey = dailyDateKey();
+  if (clientState.soloNextDifficulty && !daily && !tutorial) {
+    clientState.botDifficulty = clientState.soloNextDifficulty;
+  }
+  clientState.soloNextDifficulty = null;
   localSoloRuntime.start({
     name,
     sessionId: clientState.sessionId,
@@ -2651,6 +2766,10 @@ function handleJoinRoom(event) {
 }
 
 function leaveCurrentRoom() {
+  if (clientState.localMode) {
+    exitLocalSolo();
+    return;
+  }
   if (!canLeaveRoom()) {
     setFlashMessage(
       clientState.roomPhase === "playing"
@@ -2983,6 +3102,7 @@ function showHint() {
   if (suggestion.type === "discard_dead") {
     setFlashMessage(`추천: ${cardLabel}는 지금 놓을 곳이 없어 버리는 게 좋아요.`);
     announcePolite(`추천 수: ${cardLabel} 카드를 버리세요.`);
+    showHintCallout(t("hint.callout.discard", { card: cardLabel }), suggestion.cardId);
   } else {
     const targetIndex = clientState.legalTargets.indexOf(suggestion.targetCellId);
     if (targetIndex >= 0) {
@@ -2993,10 +3113,64 @@ function showHint() {
     const reasonSuffix = reason ? ` · ${reason}` : "";
     setFlashMessage(`추천 수: ${cardLabel} → ${cellLabel} 칸${reasonSuffix}`);
     announcePolite(`추천 수: ${cardLabel} 카드를 ${cellLabel} 칸에 놓으세요.${reasonSuffix}`);
+    showHintCallout(t("hint.callout.place", { card: cardLabel, reason: reasonSuffix }), suggestion.cardId);
   }
   playSound("select");
   triggerHaptic([8]);
   render();
+}
+
+// The hint's explanation, floated just above the hand. The board toast cannot carry it: it is
+// hidden while a card is selected so it never covers the targets, and the hint selects a card.
+// aria-hidden because the flash message / announcePolite above already speak it.
+const HINT_CALLOUT_MS = 6000;
+let hintCallout = null;
+let hintCalloutCardId = null;
+let hintCalloutTimer = 0;
+
+function showHintCallout(text, cardId) {
+  if (!text || !isGameChromeActive()) return;
+  if (!hintCallout) {
+    hintCallout = document.createElement("div");
+    hintCallout.className = "hint-callout";
+    hintCallout.setAttribute("aria-hidden", "true");
+    hintCallout.hidden = true;
+    document.body.append(hintCallout);
+  }
+  hintCallout.textContent = text;
+  hintCalloutCardId = cardId;
+  hintCallout.hidden = false;
+  positionHintCallout();
+  window.clearTimeout(hintCalloutTimer);
+  hintCalloutTimer = window.setTimeout(hideHintCallout, HINT_CALLOUT_MS);
+}
+
+function positionHintCallout() {
+  if (!hintCallout || hintCallout.hidden) return;
+  const rect = document.querySelector(".hand-panel")?.getBoundingClientRect();
+  if (!rect || rect.width <= 0) {
+    hideHintCallout();
+    return;
+  }
+  hintCallout.style.left = `${Math.round(rect.left + 6)}px`;
+  hintCallout.style.width = `${Math.round(rect.width - 12)}px`;
+  hintCallout.style.bottom = `${Math.round(window.innerHeight - rect.top + 6)}px`;
+}
+
+function hideHintCallout() {
+  window.clearTimeout(hintCalloutTimer);
+  hintCalloutCardId = null;
+  if (hintCallout) hintCallout.hidden = true;
+}
+
+// Called from render(): the callout belongs to the hinted selection only.
+function syncHintCallout() {
+  if (!hintCallout || hintCallout.hidden) return;
+  if (clientState.selectedCardId !== hintCalloutCardId || clientState.pendingStep || !isYourTurn() || !isGameChromeActive()) {
+    hideHintCallout();
+  } else {
+    positionHintCallout();
+  }
 }
 
 function updateHintButton() {
@@ -4570,6 +4744,7 @@ function renderStatus() {
   document.body.dataset.phase = clientState.roomPhase;
   document.body.dataset.game = clientState.game?.phase || "none";
   document.body.dataset.hasRoom = clientState.roomCode ? "true" : "false";
+  document.body.dataset.solo = clientState.localMode ? "true" : "false";
   document.body.dataset.staticHost = offlineOnlyRuntime ? "true" : "false";
   document.body.dataset.turn = isYourTurn() ? "yours" : "waiting";
   document.body.dataset.team = yourPlayer()?.team || "";
@@ -4696,13 +4871,21 @@ function renderStatus() {
   refs.copySpectatorLinkBtn.disabled = !canShareRoom || !clientState.allowSpectators;
   refs.shareRoomBtn.disabled = !canShareRoom;
   refs.openRoomLink.classList.toggle("disabled", !canShareRoom);
-  refs.leaveRoomBtn.disabled = !canLeaveRoom();
-  refs.leaveRoomBtn.hidden = clientState.localMode || !clientState.roomCode;
-  refs.leaveRoomBtn.title = canLeaveRoom()
-    ? "현재 방에서 나가기"
-    : clientState.roomPhase === "playing"
-      ? "게임 진행 중에는 방 나가기가 제한됩니다"
-      : "방에 입장해야 사용할 수 있습니다";
+  if (clientState.localMode) {
+    refs.leaveRoomBtn.disabled = false;
+    refs.leaveRoomBtn.hidden = false;
+    refs.leaveRoomBtn.textContent = t("solo.exit");
+    refs.leaveRoomBtn.title = t("solo.exitTitle");
+  } else {
+    refs.leaveRoomBtn.disabled = !canLeaveRoom();
+    refs.leaveRoomBtn.hidden = !clientState.roomCode;
+    refs.leaveRoomBtn.textContent = t("share.leaveRoom");
+    refs.leaveRoomBtn.title = canLeaveRoom()
+      ? "현재 방에서 나가기"
+      : clientState.roomPhase === "playing"
+        ? "게임 진행 중에는 방 나가기가 제한됩니다"
+        : "방에 입장해야 사용할 수 있습니다";
+  }
   refs.startTestBtn.disabled = !(clientState.roomCode && clientState.roomPhase === "lobby" && isHost());
   updateInstallButton();
   updateNotificationButton();
@@ -4859,6 +5042,8 @@ function renderStatus() {
       )
     );
     renderHistory();
+    // Leaving a game (solo → home) must also leave the locked game shell.
+    syncGameChrome();
     return;
   }
 
@@ -5207,6 +5392,7 @@ function render() {
     // phone layout grows it when a game starts). Re-sync the backing store now rather than one
     // ResizeObserver + rAF round trip later, so the first frames are never painted too small.
     if (syncBoardCanvasResolution()) drawBoard();
+    syncHintCallout();
   } catch (error) {
     // Never let a single broken render wedge the entire game loop. Beacon at most once per
     // RENDER_ERROR_REPORT_COOLDOWN_MS so a transient error does not silence late-session
@@ -5509,10 +5695,12 @@ function applyTheme(theme) {
   }
   if (refs.themeToggleBtn) {
     const isDark = theme === "dark";
-    setToggleIcon(refs.themeToggleBtn, isDark ? "sun" : "moon");
+    // The settings row reads "다크 모드" next to a switch: keep that name and the moon, and let
+    // aria-pressed carry the state (it used to say "라이트 모드 켜기" while pressed).
+    setToggleIcon(refs.themeToggleBtn, "moon");
     refs.themeToggleBtn.setAttribute("aria-pressed", String(isDark));
-    refs.themeToggleBtn.setAttribute("aria-label", isDark ? "라이트 모드 켜기" : "다크 모드 켜기");
-    refs.themeToggleBtn.title = isDark ? "라이트 모드 켜기" : "다크 모드 켜기";
+    refs.themeToggleBtn.setAttribute("aria-label", t("settings.darkMode"));
+    refs.themeToggleBtn.title = t("settings.darkMode");
   }
 }
 
@@ -5549,6 +5737,7 @@ function applyLocale(locale, { announce = false } = {}) {
   document.documentElement.lang = activeLocale();
   applyStaticTranslations(document);
   updateLocaleToggleButton();
+  applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light");
   // Re-run the dynamic render pass so t()-routed labels (bot mode, stats, status) refresh.
   if (typeof render === "function") {
     render();
@@ -7821,6 +8010,29 @@ document.addEventListener("keydown", (event) => {
     playFirstAvailableTarget();
   }
 });
+
+// On-screen keyboard: iOS Safari and Chrome (resizes-visual) shrink only the visual viewport, so
+// a bottom sheet stays under the keyboard. Expose how much of the layout viewport the keyboard
+// covers and how tall the visible area is; the chat sheet uses both while its input has focus.
+(() => {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const root = document.documentElement;
+  let frame = 0;
+  const sync = () => {
+    frame = 0;
+    const inset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+    root.style.setProperty("--kb-inset", `${inset}px`);
+    root.style.setProperty("--vv-h", `${Math.round(vv.height)}px`);
+    positionHintCallout();
+  };
+  const schedule = () => {
+    if (!frame) frame = window.requestAnimationFrame(sync);
+  };
+  vv.addEventListener("resize", schedule, { passive: true });
+  vv.addEventListener("scroll", schedule, { passive: true });
+  sync();
+})();
 
 window.render_game_to_text = serializeState;
 window.advanceTime = () => {

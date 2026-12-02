@@ -8920,3 +8920,563 @@ body[data-game="playing"] .card-button.dead:not(.card-flight) .card-dead-tag {
     letter-spacing: 0;
   }
 }
+
+/* ==========================================================================================
+   Polish round 3 (2026-12-02): dialogs, modes picker, settings popover, chat keyboard, hint
+   callout, replay viewer, home in landscape. Each rule fixes a problem measured in headless
+   Chromium at 390×844, 360×640, 844×390 and 1440×900, light and dark.
+   ========================================================================================== */
+
+/* ---- Dialogs: the header (title + close) stays visible while the body scrolls -------------
+   The close button used to scroll away in 모드 / 내 기록 / 도움말 (1.3–2.5k px of content). */
+/* Sticky offsets are measured from the scroll container's content edge, so a top of minus
+   its padding pins the header flush with the dialog's top edge. */
+.help-header {
+  position: sticky;
+  top: -20px;
+  z-index: 3;
+  margin: -20px -22px 14px;
+  padding: 16px 22px 10px;
+  background: #fffdf8;
+}
+
+/* Dark theme: the dialogs kept their cream background while their text turned light, so
+   help / stats / replay / modes were unreadable (about 1.1–1.6:1). */
+[data-theme="dark"] .help-dialog {
+  border-color: rgba(230, 237, 235, 0.16);
+  color: var(--color-text);
+  background: linear-gradient(180deg, #1b342c, #10241e);
+  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.62);
+}
+
+[data-theme="dark"] .help-header {
+  border-bottom-color: rgba(230, 237, 235, 0.14);
+  background: #1b342c;
+}
+
+[data-theme="dark"] .help-dialog kbd {
+  border-color: rgba(230, 237, 235, 0.3);
+  color: var(--color-text);
+  background: rgba(230, 237, 235, 0.08);
+}
+
+[data-theme="dark"] .help-section p,
+[data-theme="dark"] .help-section li,
+[data-theme="dark"] .help-control-row label {
+  color: var(--color-text);
+}
+
+/* Muted copy inside dialogs (notes, records, section headings, slider values) sat at about
+   2.4–3.5:1 on the cream gradient; one darker muted tone keeps all of it above 4.5:1. */
+.help-dialog {
+  --color-text-muted: #4f5c55;
+  --muted: #4f5c55;
+}
+
+[data-theme="dark"] .help-dialog {
+  --color-text-muted: #a9bbb2;
+  --muted: #a9bbb2;
+}
+
+.help-section h3 {
+  color: #4f5c55;
+}
+
+[data-theme="dark"] .help-section h3 {
+  color: #a9bbb2;
+}
+
+.stats-meta-next-label {
+  color: #6f5629;
+}
+
+[data-theme="dark"] .stats-meta-next-label {
+  color: #e2c98f;
+}
+
+.stats-progression-note,
+.progression-cosmetic-heading {
+  color: var(--color-text-muted);
+  font-size: 0.78rem;
+}
+
+/* The J rules: tag | sentence. The sentence was split across grid cells around its <em>. */
+.help-grid li {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+@media (max-width: 520px) {
+  .help-grid li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .help-grid .help-tag {
+    justify-self: start;
+  }
+}
+
+/* 11px floors → 12px (the smallest size the type scale uses for body copy). */
+.input-hint,
+.help-tag,
+.help-footer,
+.settings-group-label,
+.stats-summary-item dt {
+  font-size: 0.75rem;
+}
+
+/* ---- 모드 / 퍼즐 picker: the cards had no styles at all (grey browser buttons with their
+   title, description and record run together, 0px apart). -------------------------------- */
+.modes-note {
+  margin: 0 0 16px;
+  color: var(--color-text-muted);
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.modes-section + .modes-section {
+  margin-top: 22px;
+}
+
+.modes-section h3 {
+  margin: 0 0 10px;
+  color: var(--color-text);
+  font-size: 1rem;
+  font-weight: var(--weight-heavy);
+  letter-spacing: 0;
+}
+
+.modes-mode-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+  gap: 10px;
+}
+
+.modes-campaign-list {
+  gap: 8px;
+}
+
+.modes-campaign-summary,
+.modes-campaign-desc {
+  color: var(--color-text-muted);
+  opacity: 1;
+}
+
+.modes-puzzle-list {
+  display: grid;
+  gap: 18px;
+}
+
+.modes-pack {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
+  gap: 8px;
+}
+
+.modes-pack-title {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  color: var(--color-text);
+  font-size: 0.92rem;
+  font-weight: var(--weight-heavy);
+}
+
+.modes-pack-progress {
+  flex: 0 0 auto;
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+  color: var(--gold-800);
+  background: var(--gold-100);
+  font-size: 0.75rem;
+  font-weight: var(--weight-bold);
+}
+
+[data-theme="dark"] .modes-pack-progress {
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
+}
+
+.modes-card {
+  position: relative;
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 4px;
+  min-width: 0;
+  min-height: 64px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+  box-shadow: var(--elev-1);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  opacity: 1;
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
+}
+
+.modes-card:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  box-shadow: var(--elev-2);
+  transform: translateY(-1px);
+}
+
+.modes-card:active:not(:disabled) {
+  transform: none;
+  box-shadow: var(--elev-1);
+}
+
+.modes-card-title {
+  font-size: 0.95rem;
+  font-weight: var(--weight-heavy);
+  line-height: 1.3;
+}
+
+.modes-card-desc {
+  color: var(--color-text-muted);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.modes-card-best {
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+  background: var(--color-surface-sunken);
+  font-size: 0.75rem;
+  font-weight: var(--weight-bold);
+}
+
+.modes-card-stars {
+  color: var(--gold-600);
+  font-size: 1rem;
+  letter-spacing: 1px;
+}
+
+[data-theme="dark"] .modes-card-stars {
+  color: var(--color-accent);
+}
+
+.modes-campaign-card.cleared {
+  border-color: rgba(36, 122, 81, 0.5);
+}
+
+/* Locked chapters: dashed and sunken instead of 55% opacity (their text was at 1.4:1). */
+.modes-campaign-card.locked,
+.modes-campaign-card:disabled {
+  border-style: dashed;
+  color: var(--color-text-muted);
+  background: var(--color-surface-sunken);
+  box-shadow: none;
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+/* ---- Settings popover: scroll inside itself when the window is short ----------------------
+   At 844×390 its last rows (언어, 앱 설치) sat below the screen and could not be reached. */
+.settings-popover {
+  max-height: calc(100dvh - 96px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Dark mode switch row: the moon icon stays (the row is "다크 모드", the switch shows the state). */
+
+/* ---- In-game settings sheet: keep its title and close button on screen ---------------- */
+body[data-game-chrome="on"][data-game-sheet="open"] .gateway-panel > .game-sheet-head {
+  position: sticky;
+  top: calc(-1 * var(--space-4));
+  z-index: 3;
+  margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0;
+  padding: var(--space-4) var(--space-4) var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+}
+
+/* Solo: the sheet held only disabled multiplayer controls (room code "SOLO", invite progress,
+   match size, spectators, rematch voting, share links). It now keeps the bot level, which
+   applies from the next game, and the way back home. */
+body[data-solo="true"] .gateway-panel .invite-card,
+body[data-solo="true"] .gateway-panel .host-settings-card .mode-card-head,
+body[data-solo="true"] .gateway-panel .host-setting:has(#team-size-control),
+body[data-solo="true"] .gateway-panel .host-setting:has(#allow-spectators-toggle),
+body[data-solo="true"] .gateway-panel .host-setting:has(#rematch-mode-control),
+body[data-solo="true"] .gateway-panel .share-actions-card > :not(#leave-room-btn) {
+  display: none !important;
+}
+
+body[data-solo="true"] .gateway-panel .share-actions-card {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+body[data-solo="true"] .gateway-panel #leave-room-btn {
+  min-height: var(--touch-target);
+}
+
+/* 44px targets in the sheet and the chat strip (were 38px and 30×40). */
+body[data-game-sheet="open"] .gateway-panel #start-test-btn,
+body[data-game-sheet="open"] .gateway-panel #copy-code-btn {
+  min-height: var(--touch-target);
+}
+
+body[data-game-chrome="on"] #chat-panel .emoji-btn {
+  min-width: var(--touch-target);
+  min-height: var(--touch-target);
+  padding: 0 8px;
+}
+
+/* The emoji buttons had no styles (grey / white browser buttons, also in dark mode). */
+.emoji-btn {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+  cursor: pointer;
+}
+
+.emoji-btn:hover:not(:disabled) {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-hover);
+}
+
+body[data-game-chrome="on"] #chat-panel .chat-phrase-btn {
+  min-height: var(--touch-target);
+}
+
+/* ---- Chat with the on-screen keyboard (phones) -------------------------------------------
+   The drawer is a bottom sheet; with the keyboard up the input sat behind it (360×640 and
+   every landscape phone). While typing, the sheet sits on top of the keyboard (--kb-inset and
+   --vv-h come from the visual viewport, app.js) and drops the tabs and quick reactions so the
+   log and the input fit. */
+@media (max-width: 680px), (orientation: landscape) and (max-height: 500px) {
+  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-input:focus) {
+    top: auto;
+    bottom: var(--kb-inset, 0px);
+    height: calc(var(--vv-h, 100dvh) - 8px);
+    max-height: none;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+  }
+
+  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-input:focus) .side-tabs,
+  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-input:focus) .chat-quick,
+  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-input:focus) .chat-char-count {
+    display: none;
+  }
+
+  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-input:focus) #chat-panel {
+    padding: var(--space-2);
+  }
+
+  body[data-game-chrome="on"][data-side-drawer="open"] #game-side-panels:has(#chat-input:focus) #chat-panel .chat-log {
+    min-height: 32px;
+  }
+}
+
+/* Empty states (chat / log / spectators / history) kept a cream card in dark mode while their
+   copy turned light (about 1.1:1). */
+.empty-state-body {
+  color: var(--color-text-muted);
+}
+
+[data-theme="dark"] .empty-state {
+  color: var(--color-text);
+  background:
+    linear-gradient(135deg, rgba(230, 237, 235, 0.06), rgba(226, 176, 79, 0.06)),
+    rgba(255, 255, 255, 0.02);
+}
+
+[data-theme="dark"] .empty-state-title {
+  color: var(--color-text);
+}
+
+[data-theme="dark"] .empty-state-mark {
+  border-color: rgba(226, 176, 79, 0.35);
+  color: var(--color-accent-strong);
+  background: rgba(226, 176, 79, 0.12);
+  box-shadow: none;
+}
+
+/* ---- Hint callout: the reason for a 💡 hint, shown above the hand -------------------------
+   The board toast is hidden while a card is selected (it must not cover the targets), and the
+   hint selects a card, so the explanation was never visible. */
+.hint-callout {
+  position: fixed;
+  z-index: calc(var(--z-popover) - 2);
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: 1px solid rgba(226, 176, 79, 0.6);
+  border-radius: var(--radius-lg);
+  color: #fff8e9;
+  background: rgba(8, 28, 23, 0.95);
+  box-shadow: var(--elev-3);
+  font-size: 0.84rem;
+  font-weight: var(--weight-bold);
+  line-height: 1.4;
+  text-wrap: pretty;
+  pointer-events: none;
+  animation: hintCalloutIn var(--dur-base) var(--ease-enter);
+}
+
+.hint-callout[hidden] {
+  display: none;
+}
+
+@keyframes hintCalloutIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hint-callout {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .hint-callout {
+    border: 1px solid CanvasText;
+  }
+}
+
+/* ---- Replay / analysis board: readable cells ----------------------------------------------
+   The 10×10 cells used 8px labels; they now scale with the board (about 9–12px). */
+.replay-player-board {
+  container-type: inline-size;
+}
+
+.replay-cell {
+  font-size: clamp(8px, 2.9cqi, 12.5px);
+  font-weight: var(--weight-heavy);
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+.replay-cell.red {
+  color: #b3203b;
+}
+
+[data-theme="dark"] .replay-cell.red {
+  color: #f08a9a;
+}
+
+.replay-cell.ruby,
+.replay-cell.cobalt {
+  color: #fff;
+}
+
+/* Landscape phones: board on the left, status / eval / controls beside it (the board was
+   420px tall in a 336px dialog, so the moves could not be stepped while seeing the board). */
+@media (orientation: landscape) and (max-height: 500px) {
+  .help-modal {
+    padding: 8px 16px;
+  }
+
+  .help-dialog {
+    max-height: calc(100dvh - 16px);
+  }
+
+  .replay-dialog {
+    width: min(760px, 100%);
+  }
+
+  .replay-player-section {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "board status"
+      "board eval"
+      "board controls";
+    align-content: start;
+    align-items: center;
+    gap: 10px 16px;
+  }
+
+  .replay-player-board {
+    grid-area: board;
+    width: min(calc(100dvh - 120px), 300px);
+    max-width: none;
+    margin: 0;
+  }
+
+  #replay-player-status {
+    grid-area: status;
+  }
+
+  .replay-eval-bar {
+    grid-area: eval;
+    margin: 0;
+  }
+
+  .replay-player-controls {
+    grid-area: controls;
+    justify-content: flex-start;
+  }
+
+  /* Home: the bar does not stay pinned, and the hero is tighter, so the primary
+     "바로 솔로 플레이" button is on screen without scrolling (its bottom was at 402 of 390). */
+  body:not([data-game-chrome="on"]) .app-topbar {
+    position: relative;
+    min-height: calc(52px + var(--topbar-bleed-t));
+    margin-bottom: var(--space-2);
+    padding-top: calc(var(--topbar-bleed-t) + 2px);
+    padding-bottom: 2px;
+  }
+
+  body:not([data-game-chrome="on"]) .eyebrow {
+    display: none;
+  }
+
+  body:not([data-game-chrome="on"]) .brand-mark {
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+  }
+
+  .home-hero {
+    gap: var(--space-4);
+    padding: var(--space-4) var(--space-5);
+  }
+
+  .home-eyebrow {
+    margin-bottom: 2px;
+  }
+
+  .home-hero-title {
+    font-size: 1.5rem;
+  }
+
+  .home-hero-pitch {
+    margin-top: var(--space-1-5);
+    font-size: 0.9rem;
+  }
+
+  .home-hero-fields {
+    margin-top: var(--space-3);
+  }
+
+  .home-hero-actions {
+    margin-top: var(--space-3);
+  }
+
+  .settings-popover {
+    max-height: calc(100dvh - 90px);
+  }
+}
