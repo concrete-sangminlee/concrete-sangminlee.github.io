@@ -5,7 +5,7 @@ import { createRenderer } from './render.js';
 import { createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { STRINGS, detectLang } from './i18n.js';
-import { loadStats, recordMatch, recordPractice, resetStats, LEVELS } from './stats.js';
+import { loadStats, recordMatch, recordPractice, recordPerfectHits, recordHighlightViewed, recordShare, resetStats, LEVELS } from './stats.js';
 
 const STORE = 'penguin-volley';
 const $ = sel => document.querySelector(sel);
@@ -17,6 +17,8 @@ const portrait = matchMedia('(orientation: portrait)');
 const isTouch = () => coarsePointer.matches;
 const SPEED = { normal: 1, slow: 0.78 };
 const HINT_MATCHES = 3; // show the controls reminder in the first matches
+const REPLAY_SNAPSHOTS = 240;     // a snapshot every 2 frames: the last 8 seconds
+const REPLAY_SLOW_SNAPSHOTS = 60; // the last 2 seconds replay at half speed
 
 // ------------------------------------------------------------------ settings
 const oneOf = (value, allowed, fallback) => allowed.includes(value) ? value : fallback;
@@ -33,6 +35,10 @@ function load() {
         guide: typeof raw.guide === 'boolean' ? raw.guide : isTouch(),
         vibration: typeof raw.vibration === 'boolean' ? raw.vibration : true,
         rules: oneOf(raw.rules, ['arcade', 'competitive'], 'arcade'),
+        format: oneOf(raw.format, ['single', 'bo3'], 'single'),
+        replay: typeof raw.replay === 'boolean' ? raw.replay : !isTouch(),
+        theme: oneOf(raw.theme, ['ice', 'sunset', 'night'], 'ice'),
+        touchHand: oneOf(raw.touchHand, ['right', 'left'], 'right'),
         matchesStarted: finiteInt(raw.matchesStarted, 0),
     };
 }
@@ -83,6 +89,17 @@ const game = {
     pointReason: null,
     practice: null,
     target: null,
+    sets: [0, 0],
+    setHistory: [],
+    setNumber: 1,
+    setWinner: -1,
+    format: 'single',
+    result: null,
+    perfectHits: 0,
+    rallyReplay: [],
+    rallyHighlight: 0,
+    highlight: null,
+    replayState: null,
     lastEvent: 'opened',
     pausedEvent: null,
 };
@@ -90,6 +107,8 @@ const game = {
 function resetForRally(server) {
     resetRally(game.world, server);
     placeServe(game.world, server);
+    game.rallyReplay = [];
+    game.rallyHighlight = 0;
     const seed = (Math.random() * 1e9) | 0;
     if (game.mode === 'demo') game.ais = [createAI(0, 'normal', seed), createAI(1, 'normal', seed ^ 0x5bd1e995)];
     else if (game.mode === 'cpu') game.ais = [null, createAI(1, settings.level, seed)];
@@ -109,6 +128,11 @@ function startDemo() {
     game.freeze = 0;
     game.practice = null;
     game.target = null;
+    game.sets = [0, 0];
+    game.setHistory = [];
+    game.result = null;
+    game.highlight = null;
+    game.replayState = null;
     game.lastEvent = 'menu';
     game.poses = null;
     game.trail = [];
@@ -133,6 +157,17 @@ function startMatch(mode) {
     game.pointReason = null;
     game.practice = mode === 'practice' ? { attempts: 0, hits: 0, total: 10 } : null;
     game.target = null;
+    game.sets = [0, 0];
+    game.setHistory = [];
+    game.setNumber = 1;
+    game.setWinner = -1;
+    game.format = mode === 'practice' ? 'single' : settings.format;
+    game.result = null;
+    game.perfectHits = 0;
+    game.rallyReplay = [];
+    game.rallyHighlight = 0;
+    game.highlight = null;
+    game.replayState = null;
     game.lastEvent = 'ready';
     game.showHints = settings.matchesStarted < HINT_MATCHES;
     game.whistle = 0;
@@ -164,10 +199,15 @@ function readyPhase(frames, opening = false) {
     const b = game.scores[1];
     const competitive = settings.rules === 'competitive' && game.mode !== 'practice';
     const deuce = competitive && a >= settings.points - 1 && b >= settings.points - 1 && a === b;
-    const matchPoint = game.mode !== 'practice' && !deuce && [0, 1].some(side => game.scores[side] >= settings.points - 1 && game.scores[side] > game.scores[1 - side]);
+    // A side has set point when its next point would win the set; in Arcade
+    // both sides can have it at once (for example 14-14 to 15).
+    const scoring = game.mode !== 'practice';
+    const setPointFor = side => scoring && wonSet(side, game.scores[side] + 1);
+    const matchPoint = [0, 1].some(side => setPointFor(side) && (game.format === 'single' || game.sets[side] === 1));
+    const setPoint = !matchPoint && [0, 1].some(setPointFor);
     const hint = opening && game.showHints ? hintText() : null;
     game.lastEvent = 'ready';
-    setPhase('ready', frames + (hint ? 50 : 0), deuce ? t().deuce : matchPoint ? t().matchPoint : t().ready, hint);
+    setPhase('ready', frames + (hint ? 50 : 0), deuce ? t().deuce : matchPoint ? t().matchPoint : setPoint ? t().setPoint : t().ready, hint);
     announce();
 }
 
@@ -190,8 +230,9 @@ const labels = () => {
     return [t().p1, t().p2];
 };
 const maxTouches = () => settings.rules === 'competitive' && game.mode !== 'demo' && game.mode !== 'practice' ? 3 : 0;
-const wonMatch = side => game.scores[side] >= settings.points
-    && (settings.rules !== 'competitive' || game.scores[side] - game.scores[1 - side] >= 2);
+/** Has `side` won the set with `score` points (default: its current score)? */
+const wonSet = (side, score = game.scores[side]) => score >= settings.points
+    && (settings.rules !== 'competitive' || score - game.scores[1 - side] >= 2);
 
 function nextTarget() {
     const centers = [480, 600, 720];
@@ -239,6 +280,7 @@ function step() {
         const res = stepWorld(game.world, controls, { maxTouches: maxTouches(), allowContacts: game.mode !== 'practice' });
         res.events.forEach(onEvent);
         updateTrail();
+        captureRallyFrame();
         if (res.scorer >= 0) {
             if (game.mode === 'practice') onPracticeLanding();
             else onPoint(res.scorer, res.reason);
@@ -254,6 +296,8 @@ function step() {
                 if (game.mode === 'practice') finishPractice();
                 else finishMatch();
                 showOverlay('over');
+            } else if (game.setWinner >= 0) {
+                startNextSet();
             } else {
                 resetForRally(game.server);
                 if (game.mode === 'practice') game.target = nextTarget();
@@ -264,6 +308,18 @@ function step() {
         break;
     case 'over':
         break;
+    case 'replay': {
+        // Snapshots are 2 frames apart: play them in real time, then slow the
+        // last two seconds of the rally to half speed.
+        const r = game.replayState;
+        const slow = r.index >= r.frames.length - REPLAY_SLOW_SNAPSHOTS;
+        if (++r.clock >= (slow ? 4 : 2)) {
+            r.clock = 0;
+            r.index++;
+        }
+        if (r.index >= r.frames.length) endReplay();
+        break;
+    }
     }
 }
 
@@ -316,6 +372,59 @@ function onPracticeLanding() {
     announce();
 }
 
+function snapshotWorld(world) {
+    return {
+        frame: world.frame,
+        rallyFrame: world.rallyFrame,
+        ball: { ...world.ball },
+        players: world.players.map(p => ({ ...p, input: { ...p.input }, prev: { ...p.prev } })),
+    };
+}
+
+const replayFrameOf = () => ({ world: snapshotWorld(game.world), scores: [...game.scores], sets: [...game.sets], setNumber: game.setNumber, server: game.server });
+
+function captureRallyFrame() {
+    if (!settings.replay || game.mode === 'practice' || game.world.frame % 2) return;
+    game.rallyReplay.push(replayFrameOf());
+    if (game.rallyReplay.length > REPLAY_SNAPSHOTS) game.rallyReplay.shift();
+}
+
+function rememberHighlight(scorer, reason) {
+    if (!settings.replay || game.mode === 'practice' || game.rallyReplay.length < 20) return;
+    const score = game.rallyTouches + game.rallyHighlight + (reason === 'touchFault' ? 2 : 0);
+    if (!game.highlight || score > game.highlight.score) {
+        game.highlight = { score, scorer, reason, frames: [...game.rallyReplay, replayFrameOf()] };
+    }
+}
+
+function startReplay() {
+    if (!game.highlight?.frames.length) return;
+    input.reset();
+    game.replayState = { frames: game.highlight.frames, index: 0, clock: 0 };
+    game.phase = 'replay';
+    game.lastEvent = 'replay';
+    game.message = t().replaying;
+    document.body.classList.add('is-replay');
+    $('#replay-skip').hidden = false;
+    $('#replay-badge').hidden = false;
+    showOverlay(null);
+    stats = recordHighlightViewed(stats);
+    requestAnimationFrame(() => $('#replay-skip').focus());
+    announce();
+}
+
+function endReplay() {
+    if (!game.replayState) return;
+    game.replayState = null;
+    game.phase = 'over';
+    game.message = null;
+    document.body.classList.remove('is-replay');
+    $('#replay-skip').hidden = true;
+    $('#replay-badge').hidden = true;
+    showOverlay('over');
+    announce();
+}
+
 function updateTrail() {
     const b = game.world.ball;
     if (Math.hypot(b.vx, b.vy) > 12 && !reducedMotion) game.trail.push({ x: b.x, y: b.y });
@@ -324,16 +433,40 @@ function updateTrail() {
 }
 
 function onEvent(e) {
-    const mine = game.mode !== '2p' && e.side === 0;
+    const mine = game.mode !== 'demo' && e.side === 0;
     switch (e.type) {
     case 'hit':
         game.rallyTouches++;
+        game.rallyHighlight += 1;
         audio.play('hit');
         burst(e.x, e.y, 6, '#ffffff', 2.2);
         if (mine) buzz(12);
         break;
+    case 'powerHit': {
+        game.rallyTouches++;
+        const human = game.mode === '2p' || (game.mode === 'cpu' && e.side === 0);
+        if (e.grade === 'perfect') {
+            game.rallyHighlight += 7;
+            if (human) {
+                game.perfectHits++;
+                toast(t().perfect); // CPU perfects get the flash, not a status message
+            }
+            game.lastEvent = 'perfect';
+            game.flash = reducedMotion ? 0 : 0.18;
+            game.freeze = reducedMotion ? 0 : 3;
+        } else {
+            game.rallyHighlight += 4;
+            game.lastEvent = 'powerHit';
+        }
+        audio.play('spike');
+        game.shake = e.grade === 'perfect' ? 6 : 3;
+        burst(e.x, e.y, e.grade === 'perfect' ? 16 : 9, e.grade === 'perfect' ? '#ffea82' : '#ffffff', e.grade === 'perfect' ? 4.5 : 3);
+        if (human) buzz(e.grade === 'perfect' ? [20, 20, 35] : 20);
+        break;
+    }
     case 'spike':
         game.rallyTouches++;
+        game.rallyHighlight += 5;
         if (game.mode === 'cpu' && e.side === 0) game.spikes++;
         audio.play('spike');
         game.shake = 7;
@@ -362,6 +495,7 @@ function onEvent(e) {
         audio.play('wall');
         break;
     case 'clash':
+        game.rallyHighlight += 4;
         audio.play('spike');
         game.shake = 5;
         game.flash = reducedMotion ? 0 : 0.14;
@@ -381,6 +515,17 @@ function onEvent(e) {
     }
 }
 
+function startNextSet() {
+    game.setNumber++;
+    game.scores = [0, 0];
+    game.server = (game.setNumber - 1) % 2; // alternate each set's opening serve
+    game.setWinner = -1;
+    game.poses = null;
+    game.trail = [];
+    resetForRally(game.server);
+    readyPhase(90);
+}
+
 function onPoint(scorer, reason = 'ground') {
     const b = game.world.ball;
     audio.play(reason === 'touchFault' ? 'whistle' : 'ground');
@@ -392,13 +537,25 @@ function onPoint(scorer, reason = 'ground') {
     game.pointReason = reason;
     game.lastEvent = reason === 'touchFault' ? 'touchFault' : 'point';
     game.longestRally = Math.max(game.longestRally, game.rallyTouches);
+    rememberHighlight(scorer, reason);
     game.rallyTouches = 0;
-    if (wonMatch(scorer)) {
-        game.winner = scorer;
+
+    if (wonSet(scorer)) {
+        game.setHistory.push([...game.scores]);
+        game.sets[scorer]++;
         game.poses = scorer === 0 ? ['win', 'lose'] : ['lose', 'win'];
+        if (game.format === 'single' || game.sets[scorer] >= 2) game.winner = scorer;
+        else game.setWinner = scorer;
+    }
+
+    if (game.winner >= 0) {
         audio.play('win');
         buzz(game.mode === 'cpu' && scorer === 1 ? [80] : [60, 40, 90]);
         setPhase('point', 110, game.mode === 'cpu' ? (scorer === 0 ? t().youWin : t().youLose) : t().wins(labels()[scorer]));
+    } else if (game.setWinner >= 0) {
+        audio.play('win');
+        buzz([50, 30, 60]);
+        setPhase('point', 125, t().setWins(game.setNumber, labels()[scorer]));
     } else {
         game.whistle = 15;
         buzz(40);
@@ -413,11 +570,25 @@ function finishMatch() {
         mode: game.mode,
         level: settings.level,
         rules: settings.rules,
+        format: game.format,
         won: game.winner === 0,
         longestRally: game.longestRally,
         spikes: game.spikes,
     });
     stats = res.stats;
+    stats = recordPerfectHits(stats, game.perfectHits);
+    game.result = Object.freeze({
+        mode: game.mode,
+        winner: game.winner,
+        format: game.format,
+        rules: settings.rules,
+        scores: [...game.scores],
+        sets: [...game.sets],
+        setHistory: game.setHistory.map(x => [...x]),
+        level: settings.level,
+        longestRally: game.longestRally,
+        perfectHits: game.perfectHits,
+    });
     const notes = [];
     if (res.newBest.includes('rally')) notes.push(t().newRecordRally(stats.longestRally));
     if (res.newBest.includes('streak')) notes.push(t().newRecordStreak(stats.bestStreak));
@@ -428,6 +599,7 @@ function finishMatch() {
 function finishPractice() {
     const res = recordPractice(stats, game.practice.hits);
     stats = res.stats;
+    game.result = Object.freeze({ mode: 'practice', hits: game.practice.hits, attempts: game.practice.total });
     $('#over-record').textContent = res.improved ? t().newPracticeBest(stats.practiceBest) : '';
     renderRecords();
 }
@@ -474,19 +646,23 @@ function frame(now) {
     // A suspended/backgrounded tab must not replay seconds of stale simulation.
     if (n === 5) acc = Math.min(acc, stepMs);
     if (input.startPressed()) {
-        if (game.phase === 'paused') resume();
+        if (game.phase === 'replay') endReplay();
+        else if (game.phase === 'paused') resume();
         else pause();
     }
     const inMatch = game.mode !== 'demo';
-    const b = game.world.ball;
-    const displayScores = game.mode === 'practice' && game.practice ? [game.practice.hits, game.practice.attempts] : game.scores;
+    const replayFrame = game.replayState?.frames[Math.min(game.replayState.index, game.replayState.frames.length - 1)];
+    const viewWorld = replayFrame?.world || game.world;
+    const b = viewWorld.ball;
+    const displayScores = replayFrame?.scores || (game.mode === 'practice' && game.practice ? [game.practice.hits, game.practice.attempts] : game.scores);
+    const displaySets = replayFrame?.sets || game.sets;
     let guide = null;
     if (settings.guide && inMatch && game.phase === 'play' && (b.vx || b.vy)) {
         const land = predictLanding(b);
         if (land) guide = land;
     }
     renderer.draw({
-        world: game.world,
+        world: viewWorld,
         t: game.tick,
         particles: game.particles,
         trail: game.trail,
@@ -496,15 +672,17 @@ function frame(now) {
         guide,
         reducedMotion,
         scores: inMatch ? displayScores : null,
+        sets: game.format === 'bo3' ? displaySets : null,
+        setNumber: replayFrame?.setNumber ?? game.setNumber,
         labels: labels(),
-        server: inMatch && game.phase !== 'over' ? game.server : -1,
+        server: inMatch && game.phase !== 'over' ? (replayFrame?.server ?? game.server) : -1,
         phase: game.phase,
         maxTouches: maxTouches(),
         target: game.mode === 'practice' ? game.target : null,
-        message: game.phase === 'paused' ? null : game.message,
+        message: game.phase === 'paused' || game.phase === 'replay' ? null : game.message,
         hint: game.phase === 'ready' ? game.hint : null,
         messageAge: game.messageAge,
-        poses: game.poses,
+        poses: replayFrame ? null : game.poses, // the rally, not the final celebration
     });
     requestAnimationFrame(frame);
 }
@@ -573,13 +751,17 @@ function showOverlay(name) {
         $('#over-title').textContent = game.mode === 'practice' ? t().practiceComplete
             : game.mode === 'cpu' ? (w === 0 ? t().youWin : t().youLose)
                 : t().wins(labels()[w]);
-        $('#over-score').textContent = game.mode === 'practice' ? `${game.practice.hits} / ${game.practice.total}` : `${game.scores[0]} : ${game.scores[1]}`;
+        $('#over-score').textContent = game.mode === 'practice' ? `${game.practice.hits} / ${game.practice.total}`
+            : game.format === 'bo3' ? `${game.sets[0]} : ${game.sets[1]}` : `${game.scores[0]} : ${game.scores[1]}`;
+        $('#over-detail').textContent = game.format === 'bo3' ? game.setHistory.map((x, i) => `${i + 1}: ${x[0]}–${x[1]}`).join(' · ') : '';
+        $('#replay').hidden = !game.highlight?.frames.length;
+        $('#share').hidden = !game.result;
     }
     if (activeDialog) requestAnimationFrame(() => focusable(activeDialog)[0]?.focus());
 }
 
 function pause() {
-    if (game.phase === 'paused' || game.mode === 'demo' || game.phase === 'over') return;
+    if (game.phase === 'paused' || game.phase === 'replay' || game.mode === 'demo' || game.phase === 'over') return;
     game.resumePhase = game.phase;
     game.pausedEvent = game.lastEvent;
     game.phase = 'paused';
@@ -604,6 +786,9 @@ function resume() {
 function toMenu() {
     startDemo();
     game.whistle = 0;
+    document.body.classList.remove('is-replay');
+    $('#replay-skip').hidden = true;
+    $('#replay-badge').hidden = true;
     showOverlay('menu');
     document.body.classList.remove('is-playing');
     input.reset();
@@ -628,6 +813,7 @@ function announce() {
     const server = game.mode === 'demo' || game.phase === 'menu' ? s.notSelected : labels()[game.server];
     const event = s[`event${game.lastEvent[0].toUpperCase()}${game.lastEvent.slice(1)}`] || game.lastEvent;
     $('#game-status-score').textContent = score;
+    $('#game-status-sets').textContent = game.format === 'bo3' ? s.setScore(game.sets[0], game.sets[1]) : s.notSelected;
     $('#game-status-phase').textContent = phase;
     $('#game-status-server').textContent = server;
     $('#game-status-last-event').textContent = event;
@@ -641,7 +827,9 @@ function renderRecords() {
         const tr = document.createElement('tr');
         const a = stats.cpu[l];
         const c = stats.competitive[l];
-        for (const v of [s[l], `${a.w}–${a.l}`, `${c.w}–${c.l}`]) {
+        const ba = stats.bo3.arcade[l];
+        const bc = stats.bo3.competitive[l];
+        for (const v of [s[l], `${a.w}–${a.l}`, `${c.w}–${c.l}`, `${ba.w}–${ba.l} / ${bc.w}–${bc.l}`]) {
             const td = document.createElement(v === s[l] ? 'th' : 'td');
             td.textContent = String(v);
             tr.append(td);
@@ -654,6 +842,7 @@ function renderRecords() {
         s.recRally(stats.longestRally),
         s.recSpikes(stats.spikes),
         s.recPractice(stats.practiceBest),
+        s.recPerfect(stats.perfectHits),
     ].map(text => {
         const li = document.createElement('li');
         li.textContent = text;
@@ -673,7 +862,7 @@ function applyText() {
     $('#lang').textContent = s.langSwitch;
     $('#lang').title = s.langTitle;
     $('#lang').setAttribute('aria-label', s.langTitle);
-    for (const [id, key, on] of [['#sound', 'sound', audio.enabled], ['#guide', 'guide', settings.guide], ['#vibration', 'vibration', settings.vibration]]) {
+    for (const [id, key, on] of [['#sound', 'sound', audio.enabled], ['#guide', 'guide', settings.guide], ['#vibration', 'vibration', settings.vibration], ['#replay-toggle', 'replayToggle', settings.replay]]) {
         $(id).textContent = toggleLabel(key, on);
         $(id).setAttribute('aria-pressed', String(on));
     }
@@ -688,6 +877,14 @@ function applyText() {
     $$('[data-points]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.points) === settings.points)));
     $$('[data-speed]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.speed === settings.speed)));
     $$('[data-rules]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.rules === settings.rules)));
+    $$('[data-format]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.format === settings.format)));
+    $$('[data-theme]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.theme === settings.theme)));
+    $$('[data-hand]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.hand === settings.touchHand)));
+    $('#touch').classList.toggle('is-left-handed', settings.touchHand === 'left');
+    document.documentElement.dataset.arena = settings.theme;
+    renderer.setTheme(settings.theme);
+    const colors = { ice: '#2f86c8', sunset: '#a84f62', night: '#101b42' };
+    document.querySelector('meta[name="theme-color"]').content = colors[settings.theme];
     $('#rules-help').textContent = settings.rules === 'competitive' ? s.rulesCompetitiveHelp : s.rulesArcadeHelp;
     const fs = !!document.fullscreenElement;
     $$('[data-action="fullscreen"]').forEach(b => {
@@ -696,6 +893,7 @@ function applyText() {
         if (b.dataset.text !== undefined) b.textContent = fs ? s.exitFullscreen : s.fullscreen;
     });
     $('#vibration').hidden = !isTouch();
+    $('.touch-pref').hidden = !isTouch();
     renderRecords();
     announce();
 }
@@ -712,6 +910,9 @@ function bindUI() {
     pick('points', 'points', Number);
     pick('speed', 'speed');
     pick('rules', 'rules');
+    pick('format', 'format');
+    pick('theme', 'theme');
+    pick('hand', 'touchHand');
     $('#sound').addEventListener('click', () => {
         audio.enabled = !audio.enabled;
         settings.sound = audio.enabled;
@@ -722,6 +923,7 @@ function bindUI() {
     });
     $('#guide').addEventListener('click', () => { settings.guide = !settings.guide; save(); applyText(); audio.play('select'); });
     $('#vibration').addEventListener('click', () => { settings.vibration = !settings.vibration; save(); applyText(); buzz(20); });
+    $('#replay-toggle').addEventListener('click', () => { settings.replay = !settings.replay; save(); applyText(); audio.play('select'); });
     $('#lang').addEventListener('click', () => { lang = lang === 'ko' ? 'en' : 'ko'; settings.lang = lang; save(); applyText(); });
     $('#rec-reset').addEventListener('click', () => {
         if (confirm(t().recResetConfirm)) { stats = resetStats(); renderRecords(); }
@@ -729,6 +931,9 @@ function bindUI() {
     $$('[data-action="rematch"]').forEach(b => b.addEventListener('click', () => startMatch(game.mode === 'demo' ? 'cpu' : game.mode)));
     $$('[data-action="menu"]').forEach(b => b.addEventListener('click', toMenu));
     $$('[data-action="resume"]').forEach(b => b.addEventListener('click', resume));
+    $('#replay').addEventListener('click', startReplay);
+    $('#replay-skip').addEventListener('click', endReplay);
+    $('#share').addEventListener('click', shareResult);
     $$('[data-action="fullscreen"]').forEach(b => b.addEventListener('click', toggleFullscreen));
     if (!document.fullscreenEnabled) $$('[data-action="fullscreen"]').forEach(b => { b.hidden = true; });
     document.addEventListener('fullscreenchange', () => { applyText(); updateRotation(); });
@@ -741,6 +946,11 @@ function bindUI() {
             const last = list[list.length - 1];
             if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
             else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+            return;
+        }
+        if (e.code === 'Escape' && game.phase === 'replay') {
+            e.preventDefault();
+            endReplay();
             return;
         }
         if (e.code === 'Escape' && activeDialog?.id === 'install-help') {
@@ -768,7 +978,10 @@ function bindUI() {
     const onMotion = e => { reducedMotion = e.matches; if (reducedMotion) { game.trail = []; game.flash = 0; game.shake = 0; game.freeze = 0; } };
     if (motionPreference.addEventListener) motionPreference.addEventListener('change', onMotion);
     else motionPreference.addListener(onMotion);
-    if (!isTouch()) $('#vibration').hidden = true;
+    if (!isTouch()) {
+        $('#vibration').hidden = true;
+        $('.touch-pref').hidden = true;
+    }
 
     const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
     const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -799,6 +1012,41 @@ function bindUI() {
         $('#install').hidden = true;
         toast(t().offline);
     });
+}
+
+function resultText() {
+    const r = game.result;
+    if (!r) return '';
+    if (r.mode === 'practice') return t().sharePractice(r.hits);
+    const sets = r.format === 'bo3' ? `${r.sets[0]}–${r.sets[1]}` : `${r.scores[0]}–${r.scores[1]}`;
+    const detail = r.format === 'bo3' ? r.setHistory.map(x => `${x[0]}–${x[1]}`).join(', ') : '';
+    if (r.mode === 'cpu') return t().shareCpu(r.winner === 0, sets, detail);
+    return t().share2p(labels()[r.winner], sets, detail);
+}
+
+async function shareResult() {
+    const text = resultText();
+    if (!text) return;
+    const url = new URL('./', location.href).href;
+    if (navigator.share) {
+        try {
+            await navigator.share({ title: t().title, text, url });
+            stats = recordShare(stats);
+            toast(t().shared);
+            return;
+        } catch (err) {
+            if (err?.name === 'AbortError') return; // the person closed the share sheet
+            // Otherwise (no permission, unsupported data) fall back to copying.
+        }
+    }
+    try {
+        if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+        await navigator.clipboard.writeText(`${text} ${url}`);
+        stats = recordShare(stats);
+        toast(t().copied);
+    } catch {
+        toast(t().shareFailed);
+    }
 }
 
 function closeInstallHelp() {

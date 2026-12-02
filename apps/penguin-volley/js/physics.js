@@ -21,6 +21,9 @@ const BALL_MAX = 19;
 const NET_BOUNCE = 0.8;
 const HIT_COOLDOWN = 10;   // frames a player cannot touch the ball again
 const SPIKE_WINDOW = 10;   // frames after pressing hit in the air that a touch is a spike
+const SWING_WINDOW = 10;   // contact-eligible frames after a standing hit press
+const PERFECT_SWING_START = 4;
+const PERFECT_SWING_END = 5;
 const DIVE_FRAMES = 22;
 const RECOVER_FRAMES = 16;
 const DIVE_SPEED = 10.5;
@@ -51,6 +54,8 @@ export function createPlayer(side) {
         state: 'ground', // ground | air | dive | recover
         timer: 0,
         spike: 0,
+        swing: 0,
+        swingAge: 0,
         cooldown: 0,
         face: side === 0 ? 1 : -1,
         input: NO_INPUT,
@@ -121,6 +126,9 @@ export function launchServe(world, side, input = NO_INPUT, power = 1) {
     const velocity = serveVelocity(server, input, power);
     b.vx = velocity.vx;
     b.vy = velocity.vy;
+    // The serve button can still be held on the first rally frame. Preserve only
+    // that edge so launching a serve does not also begin a standing swing.
+    world.players[server].prev = { ...world.players[server].prev, hit: !!input.hit };
     return b;
 }
 
@@ -140,6 +148,10 @@ function stepPlayer(p, input, events) {
     p.input = input;
     if (p.cooldown > 0) p.cooldown--;
     if (p.spike > 0) p.spike--;
+    if (p.swing > 0) {
+        p.swing--;
+        p.swingAge++;
+    }
     if (p.squash > 0) p.squash *= 0.8;
 
     switch (p.state) {
@@ -149,12 +161,19 @@ function stepPlayer(p, input, events) {
         if (pressed('hit') && dir !== 0) {
             p.state = 'dive';
             p.timer = DIVE_FRAMES;
+            p.swing = 0;
+            p.swingAge = 0;
             p.vx = dir * DIVE_SPEED;
             p.vy = -3.5;
             p.face = dir;
             events.push({ type: 'dive', side: p.side, x: p.x, y: p.y });
+        } else if (pressed('hit')) {
+            p.swing = SWING_WINDOW;
+            p.swingAge = 0;
         } else if (pressed('up')) {
             p.state = 'air';
+            p.swing = 0;
+            p.swingAge = 0;
             p.vy = PLAYER.jumpV;
             events.push({ type: 'jump', side: p.side, x: p.x, y: p.y });
         }
@@ -294,6 +313,80 @@ export function spikeVelocity(side, inp) {
     return { vx, vy };
 }
 
+/** Timing grade for a zero-based standing swing age. */
+export function standingHitGrade(age) {
+    return age >= PERFECT_SWING_START && age <= PERFECT_SWING_END ? 'perfect' : 'good';
+}
+
+// Standing power hits start below the net top, so a fixed angle either hits
+// the net from the back court or flies out over the far wall from the front.
+// Instead each aim asks for a clearance over the net and takes the flattest
+// launch that gets it and still lands in the far court.
+const POWER_CLEARANCE = { drive: 8, normal: 30, lob: 110 };
+const POWER_GOOD_EXTRA_CLEARANCE = 14; // an early or late swing rises more
+const POWER_SPEED = { perfect: 18.5, good: 16 };
+const POWER_AWAY_SCALE = 0.8; // holding away from the net: softer, shorter
+
+/** Does a launch from (x, y) pass `clearance` px above the net and land on the far side? */
+function powerShotClears(side, x, y, vx, vy, clearance) {
+    const b = { x, y, vx, vy, angle: 0, touches: 0, touchSeq: 0, lastSide: side };
+    const fixed = () => 0.5;
+    const events = [];
+    for (let t = 1; t <= 120; t++) {
+        moveBall(b, fixed, events);
+        if (events.some(e => e.type === 'net')) return false;
+        const crossed = side === 0 ? b.x >= NET.x : b.x <= NET.x;
+        if (crossed) {
+            if (b.y > NET.top - NET.halfW - BALL_R - clearance) return false;
+            break;
+        }
+        if (b.y + BALL_R >= GROUND) return false;
+        if (t === 120) return false;
+    }
+    const land = predictLanding({ x, y, vx, vy, angle: 0, lastSide: side });
+    return !!land && land.side !== side;
+}
+
+/**
+ * Velocity for a standing power hit from contact point `ball`. Down drives it
+ * low over the tape, up lobs it, no vertical key is in between. Holding away
+ * from the net softens it. A Perfect swing is faster and keeps its clearance;
+ * a good one is slower and rises a little more.
+ * @param {0 | 1} side
+ * @param {{ up?: boolean, down?: boolean, left?: boolean, right?: boolean }} inp
+ * @param {'perfect' | 'good'} [grade]
+ * @param {{ x: number, y: number }} [ball] contact point (defaults to a home-court contact)
+ */
+export function standingHitVelocity(side, inp, grade = 'good', ball) {
+    const toNet = side === 0 ? 1 : -1;
+    const x = ball && Number.isFinite(ball.x) ? ball.x : HOME_X[side];
+    const y = ball && Number.isFinite(ball.y) ? ball.y : GROUND - PLAYER.hitY - PLAYER.hitR;
+    const vertical = (inp.down ? 1 : 0) - (inp.up ? 1 : 0);
+    const held = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+    const away = held * toNet < 0;
+    const aim = vertical > 0 ? 'drive' : vertical < 0 ? 'lob' : 'normal';
+    const clearance = POWER_CLEARANCE[aim] + (grade === 'perfect' ? 0 : POWER_GOOD_EXTRA_CLEARANCE);
+    const full = grade === 'perfect' ? POWER_SPEED.perfect : POWER_SPEED.good;
+    // Flattest angle first. A soft shot that cannot reach falls back to full
+    // speed; a hard shot that would sail over the far wall and back is tried
+    // softer; a clearance that cannot be met falls back to just clearing.
+    const scales = away ? [POWER_AWAY_SCALE, 1, 0.7, 0.55] : [1, 0.85, 0.7, 0.55];
+    for (const need of [clearance, 0]) {
+        for (const scale of scales) {
+            const speed = full * scale;
+            for (let deg = 4; deg <= 80; deg += 2) {
+                const r = (deg * Math.PI) / 180;
+                const vx = toNet * speed * Math.cos(r);
+                const vy = -speed * Math.sin(r);
+                if (powerShotClears(side, x, y, vx, vy, need)) return { vx, vy };
+            }
+        }
+    }
+    // Pressed against the net or a wall: pop it straight up and over.
+    const r = (70 * Math.PI) / 180;
+    return { vx: toNet * full * 0.55 * Math.cos(r), vy: -full * 0.55 * Math.sin(r) };
+}
+
 function contactCandidate(p, b) {
     if (p.cooldown > 0) return null;
     const h = hitCircle(p);
@@ -321,7 +414,15 @@ function touchBall(p, b, events, contact = contactCandidate(p, b)) {
     const toNet = p.side === 0 ? 1 : -1;
     const inp = p.input;
     let type = 'hit';
-    if (p.state === 'air' && p.spike > 0) {
+    let grade;
+    if (p.state === 'ground' && p.swing > 0) {
+        grade = standingHitGrade(p.swingAge);
+        const v = standingHitVelocity(p.side, inp, grade, b);
+        b.vx = v.vx;
+        b.vy = v.vy;
+        p.swing = 0;
+        type = 'powerHit';
+    } else if (p.state === 'air' && p.spike > 0) {
         // Jump-button spike: smash down near the net, drive it flat from further back.
         const keys = p.autoSpike ? { down: Math.abs(p.x - NET.x) < 160, up: false, left: false, right: false } : inp;
         const v = spikeVelocity(p.side, keys);
@@ -347,7 +448,9 @@ function touchBall(p, b, events, contact = contactCandidate(p, b)) {
     b.touches = b.lastSide === p.side ? b.touches + 1 : 1;
     b.touchSeq++;
     b.lastSide = p.side;
-    events.push({ type, side: p.side, x: b.x, y: b.y, power: Math.hypot(b.vx, b.vy) });
+    const event = { type, side: p.side, x: b.x, y: b.y, power: Math.hypot(b.vx, b.vy) };
+    if (grade) event.grade = grade;
+    events.push(event);
     return true;
 }
 
@@ -369,6 +472,7 @@ function clashBall(players, b, contacts, events) {
     for (const p of players) {
         p.cooldown = HIT_COOLDOWN;
         p.spike = 0;
+        p.swing = 0;
     }
     b.touches = 0;
     b.lastSide = -1;

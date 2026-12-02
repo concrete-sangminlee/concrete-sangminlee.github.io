@@ -40,6 +40,9 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
             </button>
 
+            <button class="hud-btn replay-skip" id="replay-skip" type="button" data-action="stop-replay" data-i18n="stopReplay" hidden>Stop replay</button>
+            <p class="replay-badge" id="replay-badge" data-i18n="replay" hidden>Replay highlight</p>
+
             <section class="overlay" id="menu" aria-labelledby="menu-title">
                 <div class="card">
                     <h1 id="menu-title" data-i18n="title">Penguin Volley</h1>
@@ -76,6 +79,28 @@
                             </span>
                         </div>
                         <p class="opt-help" id="rules-help"></p>
+                        <div class="opt" role="group" aria-labelledby="format-label">
+                            <span class="opt-label" id="format-label" data-i18n="format">Match</span>
+                            <span class="seg">
+                                <button type="button" data-format="single" data-i18n="single">Single set</button>
+                                <button type="button" data-format="bo3" data-i18n="bo3">Best of 3</button>
+                            </span>
+                        </div>
+                        <div class="opt" role="group" aria-labelledby="theme-label">
+                            <span class="opt-label" id="theme-label" data-i18n="theme">Arena</span>
+                            <span class="seg">
+                                <button type="button" data-theme="ice" data-i18n="themeIce">Ice</button>
+                                <button type="button" data-theme="sunset" data-i18n="themeSunset">Sunset</button>
+                                <button type="button" data-theme="night" data-i18n="themeNight">Night</button>
+                            </span>
+                        </div>
+                        <div class="opt touch-pref" role="group" aria-labelledby="hand-label">
+                            <span class="opt-label" id="hand-label" data-i18n="touchHand">Touch layout</span>
+                            <span class="seg">
+                                <button type="button" data-hand="right" data-i18n="rightHand">Right-handed</button>
+                                <button type="button" data-hand="left" data-i18n="leftHand">Left-handed</button>
+                            </span>
+                        </div>
                         <div class="opt" role="group" aria-labelledby="spd-label">
                             <span class="opt-label" id="spd-label" data-i18n="speed">Speed</span>
                             <span class="seg">
@@ -88,6 +113,7 @@
                         <button class="btn btn-small" id="sound" type="button" aria-pressed="true">Sound: On</button>
                         <button class="btn btn-small" id="guide" type="button" aria-pressed="false">Landing guide: Off</button>
                         <button class="btn btn-small" id="vibration" type="button" aria-pressed="true">Vibration: On</button>
+                        <button class="btn btn-small" id="replay-toggle" type="button" aria-pressed="true">Replay: On</button>
                         <button class="btn btn-small" type="button" data-action="fullscreen" data-text>Full screen</button>
                         <button class="btn btn-small" id="lang" type="button">Ko</button>
                         <button class="btn btn-small" id="install" type="button" data-i18n="install" hidden>Install app</button>
@@ -101,7 +127,7 @@
                     <details class="howto records">
                         <summary data-i18n="records">Records</summary>
                         <table>
-                            <thead><tr><th scope="col" data-i18n="recLevel">CPU</th><th scope="col" data-i18n="recArcade">Arcade</th><th scope="col" data-i18n="recCompetitive">Competitive</th></tr></thead>
+                            <thead><tr><th scope="col" data-i18n="recLevel">CPU</th><th scope="col" data-i18n="recArcade">Arcade</th><th scope="col" data-i18n="recCompetitive">Competitive</th><th scope="col" data-i18n="recBo3">Best of 3 (A / C)</th></tr></thead>
                             <tbody id="rec-body"></tbody>
                         </table>
                         <ul id="rec-extra"></ul>
@@ -132,7 +158,12 @@
                 <div class="card card-small">
                     <h2 id="over-title"></h2>
                     <p class="final" id="over-score"></p>
+                    <p class="set-detail" id="over-detail"></p>
                     <p class="record" id="over-record"></p>
+                    <div class="result-actions">
+                        <button class="btn" id="replay" type="button" data-action="replay" data-i18n="replayButton">Watch replay</button>
+                        <button class="btn" id="share" type="button" data-action="share" data-i18n="shareButton">Share</button>
+                    </div>
                     <div class="modes">
                         <button class="btn btn-primary" type="button" data-action="rematch" data-i18n="rematch">Play again</button>
                         <button class="btn" type="button" data-action="menu" data-i18n="menu">Menu</button>
@@ -158,6 +189,7 @@
         <section class="sr-only" id="game-status" aria-labelledby="game-status-title">
             <h2 id="game-status-title" data-i18n="gameStatus">Game status</h2>
             <p><span data-i18n="scoreLabel">Score</span>: <span id="game-status-score">0 to 0</span></p>
+            <p><span data-i18n="setsLabel">Sets</span>: <span id="game-status-sets">0 to 0</span></p>
             <p><span data-i18n="phaseLabel">Phase</span>: <span id="game-status-phase">Menu</span></p>
             <p><span data-i18n="serverLabel">Server</span>: <span id="game-status-server">Not selected</span></p>
             <p><span data-i18n="eventLabel">Last event</span>: <span id="game-status-last-event">Game opened</span></p>
