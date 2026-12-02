@@ -1,4 +1,4 @@
-const CACHE_NAME = "sequence-arena-github-pages-v129";
+const CACHE_NAME = "sequence-arena-github-pages-v130";
 // Cache Storage is shared by every app on the origin (github.io user sites host several), so
 // cleanup only ever touches caches this app created.
 const CACHE_PREFIX = "sequence-arena-";
@@ -17,6 +17,7 @@ const APP_SHELL = [
   "./client/tutorial.js",
   "./client/stats-view.js",
   "./client/touch-aim.js",
+  "./client/boot-guard.js",
   "./shared/game-core.js",
   "./shared/bot-ai.js",
   "./shared/local-solo.js",
@@ -38,9 +39,9 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      // cache: "reload" bypasses the HTTP cache; otherwise a new worker can precache the
-      // previous deploy's still-fresh files and serve a mixed-version app after the update.
-      .then((cache) => cache.addAll(APP_SHELL.map((url) => new Request(url, { cache: "reload" }))))
+      // "no-cache" revalidates each file, so a new worker never precaches the last deploy's
+      // copies (a mixed-version app); unchanged files are a cheap 304, not a re-download.
+      .then((cache) => cache.addAll(APP_SHELL.map((url) => new Request(url, { cache: "no-cache" }))))
       .then(() => self.skipWaiting())
   );
 });
@@ -65,6 +66,13 @@ self.addEventListener("activate", (event) => {
     })()
   );
 });
+
+const NETWORK_TIMEOUT_MS = 3500;
+// After one timeout the network is treated as stalled for a while, so the rest of the page
+// load (several waves of module imports) answers from cache at once instead of each request
+// waiting out its own timeout.
+const NETWORK_STALL_MS = 30000;
+let networkStalledUntil = 0;
 
 const NON_CACHEABLE_PATHS = new Set([
   "/healthz",
@@ -93,30 +101,50 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Network first, so a deploy shows up on the next load. The response streams to the page;
+  // the cache copy is written in the background (awaiting cache.put held it back).
+  const network = (async () => {
+    // For a navigation, the browser may have a preload already in flight. Use it instead
+    // of issuing a duplicate request — this is the optimisation Navigation Preload exists
+    // for. preloadResponse is undefined when the feature is unsupported or not preloaded.
+    const preload = event.preloadResponse ? await event.preloadResponse : null;
+    const response = preload || (await fetch(request));
+    networkStalledUntil = 0;
+    if (response && response.ok && response.type !== "opaque") {
+      const copy = response.clone();
+      // Navigations are stored under one key: keying by full URL kept a separate copy of
+      // index.html for every distinct query string (?room=, ?mode=, ?source=).
+      const cacheKey = request.mode === "navigate" ? "./index.html" : request;
+      event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(cacheKey, copy)).catch(() => {}));
+    }
+    return response;
+  })();
+  event.waitUntil(network.catch(() => {}));
+
   event.respondWith(
     (async () => {
+      // A connection that accepts but never answers (captive portal, one bar of signal) used
+      // to keep an installed, fully cached app from opening at all. Past the timeout the
+      // cached copy answers; the network request still finishes in the background.
+      const wait = Date.now() < networkStalledUntil ? 0 : NETWORK_TIMEOUT_MS;
+      let timer;
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), wait);
+      });
+      const first = await Promise.race([network.catch(() => "error"), timeout]);
+      clearTimeout(timer);
+      if (first !== "timeout" && first !== "error") return first;
+      // /index.html fallback only on navigations — handing an HTML body to a
+      // sub-resource request paints an unstyled page (2026-05-13 dark "all black").
+      const cached =
+        request.mode === "navigate" ? await caches.match("./index.html") : await caches.match(request);
+      if (cached) {
+        if (first === "timeout") networkStalledUntil = Date.now() + NETWORK_STALL_MS;
+        return cached;
+      }
       try {
-        // For a navigation, the browser may have a preload already in flight. Use it instead
-        // of issuing a duplicate request — this is the optimisation Navigation Preload exists
-        // for. preloadResponse is undefined when the feature is unsupported or not preloaded.
-        const preload = event.preloadResponse ? await event.preloadResponse : null;
-        const response = preload || (await fetch(request));
-        if (response && response.ok && response.type !== "opaque") {
-          const copy = response.clone();
-          // Navigations are stored under one key: keying by full URL kept a separate copy of
-          // index.html for every distinct query string (?room=, ?mode=, ?source=).
-          const cacheKey = request.mode === "navigate" ? "./index.html" : request;
-          caches.open(CACHE_NAME).then((cache) => cache.put(cacheKey, copy)).catch(() => {});
-        }
-        return response;
+        return await network;
       } catch {
-        const cached = await caches.match(request);
-        if (cached) return cached;
-        // /index.html fallback only on navigations — handing an HTML body to a
-        // sub-resource request paints an unstyled page (2026-05-13 dark "all black").
-        if (request.mode === "navigate") {
-          return (await caches.match("./index.html")) || Response.error();
-        }
         return Response.error();
       }
     })()

@@ -726,7 +726,10 @@ const clientState = {
   hapticsIntensity: startupFeedbackSettings.hapticsIntensity,
   turnNotificationsEnabled: safeLocalStorage.get(STORAGE_KEYS.turnNotifications) === "true",
   deferredInstallPrompt: null,
-  appInstalled: window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true,
+  // The manifest asks for minimal-ui before standalone, so an installed app can run in either.
+  appInstalled:
+    window.matchMedia?.("(display-mode: standalone), (display-mode: minimal-ui), (display-mode: fullscreen)").matches ||
+    window.navigator.standalone === true,
   chipPlacementAnim: null,
   chipRemovalAnim: null,
   sequenceCascade: null,
@@ -8505,15 +8508,17 @@ bindNetClientContext({
 // and selected cards could not be placed on the board.
 pruneOfflineRuntimeRecoveredState();
 
-// Daily deep link: ?mode=daily auto-starts today's challenge — the share text and the
-// PWA shortcut land here so a recipient reaches the same dated puzzle in one tap. The
-// parameter is consumed and stripped immediately (refresh must not force-restart a run),
+// Mode deep links. ?mode=daily auto-starts today's challenge — the share text and the PWA
+// shortcut land here so a recipient reaches the same dated puzzle in one tap. ?mode=solo (the
+// link in puzzle and gauntlet share texts) opens the modes dialog that holds that content.
+// The parameter is consumed and stripped immediately (refresh must not force-restart a run),
 // and an explicit ?room= invite is the stronger intent, so it wins when both are present.
 // Must run AFTER pruneOfflineRuntimeRecoveredState(): on the static host that prune wipes any
 // state with a roomCode, including the "SOLO" room this just started, which left a blank page.
 (() => {
   const bootUrl = new URL(window.location.href);
-  if (bootUrl.searchParams.get("mode") !== "daily") {
+  const mode = bootUrl.searchParams.get("mode");
+  if (mode !== "daily" && mode !== "solo") {
     return;
   }
   bootUrl.searchParams.delete("mode");
@@ -8521,7 +8526,11 @@ pruneOfflineRuntimeRecoveredState();
   if (normalizedUrlRoomCode) {
     return;
   }
-  startOfflineSolo({ daily: true });
+  if (mode === "daily") {
+    startOfflineSolo({ daily: true });
+  } else {
+    openModesModal();
+  }
 })();
 
 // ---- Crisp board on HiDPI screens -------------------------------------------------------
@@ -8568,3 +8577,6 @@ window.addEventListener("resize", scheduleBoardResolutionSync, { passive: true }
 
 connectSocket();
 render();
+// Read by client/boot-guard.js: keep this the last statement, so a boot that throws anywhere
+// above leaves it unset and the guard can offer a reload.
+window.__sequenceArenaBooted = true;

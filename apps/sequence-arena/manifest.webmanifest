@@ -9,11 +9,9 @@
   "scope": "./",
   "display": "standalone",
   "display_override": [
-    "window-controls-overlay",
     "minimal-ui",
     "standalone"
   ],
-  "orientation": "portrait-primary",
   "background_color": "#061411",
   "theme_color": "#10372e",
   "categories": [
