@@ -1,4 +1,4 @@
-const CACHE_NAME = "sequence-arena-github-pages-v130";
+const CACHE_NAME = "sequence-arena-github-pages-v131";
 // Cache Storage is shared by every app on the origin (github.io user sites host several), so
 // cleanup only ever touches caches this app created.
 const CACHE_PREFIX = "sequence-arena-";

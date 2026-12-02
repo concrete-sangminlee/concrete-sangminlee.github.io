@@ -674,7 +674,7 @@ const clientState = {
   quickMatchStatus: null,
   sessionId: safeLocalStorage.get(STORAGE_KEYS.session) || "",
   roomCode: isOfflineOnlyRuntime() ? "" : sanitizeRoomCodeCandidate(normalizedUrlRoomCode || persistedRoomCode || ""),
-  hostSessionId: null,
+  isHost: false,
   lastName: safeLocalStorage.get(STORAGE_KEYS.name) || "",
   seats: [],
   roomPhase: "idle",
@@ -1516,12 +1516,7 @@ function canChangeSoloDifficulty() {
 }
 
 function isHost() {
-  return Boolean(
-    clientState.roomCode &&
-      clientState.hostSessionId &&
-      clientState.sessionId &&
-      clientState.hostSessionId === clientState.sessionId
-  );
+  return Boolean(clientState.roomCode && clientState.isHost);
 }
 
 function updateHostSettingsControls() {
@@ -2212,7 +2207,7 @@ function applyRoomSnapshot(payload) {
   clientState.dailyChallenge = clientState.localMode ? normalizeDailyChallengeMeta(source.dailyChallenge) : null;
   maybeRecordLocalSoloResult();
   clientState.chatMessages = normalizeChatMessages(source.chatMessages);
-  clientState.hostSessionId = source.hostSessionId || null;
+  clientState.isHost = source.isHost === true;
   clientState.game = normalizeGameSnapshot(source.game);
   clientState.pendingStep = clientState.game?.pendingStep || null;
 
@@ -5138,7 +5133,7 @@ function renderStatus() {
     refs.victoryWinner.textContent = t("victory.winner", { team: TEAM_LABELS[clientState.game.winner] || winnerMeta.name });
     refs.victoryScore.textContent = t("victory.score", { a: clientState.game.scores.A, b: clientState.game.scores.B });
   if (clientState.rematchMode === "host") {
-      // Local solo has no hostSessionId in its snapshots, so isHost() is always false
+      // Local solo snapshots carry no isHost flag, so isHost() is always false
       // there — the single human player is the host by construction. Without this branch
       // the rematch button stayed permanently disabled after every offline solo game.
       const localSolo = clientState.localMode;
