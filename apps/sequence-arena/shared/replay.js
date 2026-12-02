@@ -20,9 +20,10 @@ import { normalizeBotDifficulty } from "./bot-ai.js";
 import { createSeededRng } from "./rng.js";
 
 export const REPLAY_VERSION = 1;
-// A Sequence match resolves well under a couple hundred turns; 400 is a generous ceiling
-// that keeps a decoded share string bounded (defends against a hostile giant paste).
-export const MAX_REPLAY_MOVES = 400;
+// The discard pile reshuffles, so a match has no fixed length: about 1 in 400 easy-bot games
+// passed the old 400 cap and saved a replay with no winner. 1200 still bounds a decoded share
+// string (~150 KB); a longer game saves no replay (LocalSoloRuntime.recordReplayMove).
+export const MAX_REPLAY_MOVES = 1200;
 const MAX_SEED_LENGTH = 200;
 
 // The two-seat layout the local solo runtime always uses: seat 0 = human (team A),

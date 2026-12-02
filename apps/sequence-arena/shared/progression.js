@@ -52,9 +52,13 @@ export function xpForLevel(level) {
 
 export function levelForXp(xp) {
   const clean = Math.max(0, Math.trunc(Number(xp) || 0));
-  // Thresholds grow quadratically, so a bounded linear scan from level 1 is exact and cheap for
-  // any realistic XP total; step up while the NEXT level's threshold is still affordable.
-  let level = 1;
+  // Invert xpForLevel's quadratic directly, then correct the float estimate by a step. The
+  // linear scan this replaces froze boot for seconds on a corrupted or edited XP value
+  // (1e20 took 5 s; 1e30 never finished).
+  let level = Math.max(1, Math.floor((1 + Math.sqrt(1 + (8 * clean) / XP_BASE)) / 2));
+  while (level > 1 && xpForLevel(level) > clean) {
+    level -= 1;
+  }
   while (xpForLevel(level + 1) <= clean) {
     level += 1;
   }
@@ -338,9 +342,13 @@ export function rankTitleForRating(rating) {
 
 // --- Normalization ---------------------------------------------------------------------
 
+// Counts (xp, games, wins) are capped well above anything real play reaches, so an edited or
+// corrupted value cannot reach the UI as a 30-digit level.
+const MAX_COUNT = 1_000_000_000;
+
 function toCount(value) {
   const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : 0;
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.min(MAX_COUNT, Math.trunc(parsed)) : 0;
 }
 
 // Sanitize a stored progression blob to a canonical shape. Rejects/clamps malformed input with
@@ -524,6 +532,11 @@ export function applyMatchResult(progression, facts = {}) {
     winStreak: streakCurrent,
     dailyStreak: Number.isFinite(Number(facts.dailyStreak)) ? Math.trunc(Number(facts.dailyStreak)) : 0,
     puzzlePackCompleted: facts.puzzlePackCompleted === true,
+    // These three were dropped here, so campaign-chapter-clear, campaign-complete and
+    // puzzle-rush-gold could never unlock through a real game.
+    campaignChapterCleared: facts.campaignChapterCleared === true,
+    campaignCompleted: facts.campaignCompleted === true,
+    puzzleRushMedal: facts.puzzleRushMedal,
   });
   const newAchievements = evaluateAchievements(contextProgression, context);
 

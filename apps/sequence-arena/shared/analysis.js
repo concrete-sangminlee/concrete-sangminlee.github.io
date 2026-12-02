@@ -88,6 +88,7 @@ export const EXPLAIN_TAGS = Object.freeze({
   block: "block",
   fork: "fork",
   build: "build",
+  remove: "remove",
   center: "center",
 });
 
@@ -400,7 +401,21 @@ export function explainMove(game, player, move) {
   const targetCellId = move && move.targetCellId != null ? move.targetCellId : null;
   const team = player.team;
 
-  if (targetCellId != null) {
+  const target = targetCellId != null ? game.board[targetCellId] : null;
+  if (target && target.chip && target.chip !== team) {
+    // A one-eyed jack taking a chip away. The placement predicates below all assume an empty
+    // cell, so a removal used to be explained as "take the center".
+    const opponent = opponentTeam(team);
+    let breaksFour = false;
+    for (const cells of windowsThroughCell(game, targetCellId)) {
+      const count = countWindow(game, cells, opponent);
+      if (count.opponent === 0 && count.team >= 4) {
+        breaksFour = true;
+        break;
+      }
+    }
+    tags.push(breaksFour ? EXPLAIN_TAGS.block : EXPLAIN_TAGS.remove);
+  } else if (targetCellId != null) {
     if (placementCompletesLine(game, targetCellId, team)) {
       tags.push(EXPLAIN_TAGS.win);
     }
@@ -423,7 +438,7 @@ export function explainMove(game, player, move) {
   }
 
   // Primary reason = the highest-priority tag present (win > block > fork > build > center).
-  const priority = [EXPLAIN_TAGS.win, EXPLAIN_TAGS.block, EXPLAIN_TAGS.fork, EXPLAIN_TAGS.build, EXPLAIN_TAGS.center];
+  const priority = [EXPLAIN_TAGS.win, EXPLAIN_TAGS.block, EXPLAIN_TAGS.fork, EXPLAIN_TAGS.build, EXPLAIN_TAGS.remove, EXPLAIN_TAGS.center];
   let primary = EXPLAIN_TAGS.center;
   for (const tag of priority) {
     if (tags.includes(tag)) {

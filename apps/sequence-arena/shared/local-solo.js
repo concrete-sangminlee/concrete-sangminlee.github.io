@@ -10,7 +10,7 @@ import {
 } from "./game-core.js";
 import { BOT_DIFFICULTIES, chooseBotAction, normalizeBotDifficulty } from "./bot-ai.js";
 import { createSeededRng } from "./rng.js";
-import { buildReplayRecord } from "./replay.js";
+import { buildReplayRecord, MAX_REPLAY_MOVES } from "./replay.js";
 import { explainMove } from "./analysis.js";
 
 const LOCAL_ROOM_CODE = "SOLO";
@@ -86,6 +86,7 @@ export class LocalSoloRuntime {
     // Ordered list of the initiating move each turn made (human + bot), keyed to the
     // current seed/matchNumber; replayed by shared/replay.js to reproduce the match.
     this.replayMoves = [];
+    this.replayTruncated = false;
   }
 
   clearBotTimer() {
@@ -115,6 +116,7 @@ export class LocalSoloRuntime {
     this.seed = typeof seed === "string" && seed ? seed : randomReplaySeed();
     this.rng = createSeededRng(this.seed);
     this.replayMoves = [];
+    this.replayTruncated = false;
     this.daily =
       daily && typeof daily === "object" && typeof daily.dateKey === "string" && Number.isFinite(Number(daily.number))
         ? { dateKey: daily.dateKey, number: Math.max(1, Math.trunc(Number(daily.number))) }
@@ -299,8 +301,12 @@ export class LocalSoloRuntime {
   }
 
   recordReplayMove(move) {
-    // Cap defensively so a pathological game can never grow the list without bound.
-    if (this.replayMoves.length >= 400) return;
+    // Cap so a pathological game can never grow the list without bound. A capped list can no
+    // longer reproduce the game, so the finished match then carries no replay at all.
+    if (this.replayMoves.length >= MAX_REPLAY_MOVES) {
+      this.replayTruncated = true;
+      return;
+    }
     this.replayMoves.push(move);
   }
 
@@ -471,16 +477,18 @@ export class LocalSoloRuntime {
         const finishedAt = new Date().toISOString();
         // A completed match carries its full replay record so the client can offer to save
         // it without re-deriving anything. Reproducible offline via shared/replay.js.
-        const replay = buildReplayRecord({
-          seed: this.seed,
-          difficulty: this.room.botDifficulty,
-          daily: this.room.dailyChallenge ?? null,
-          tutorial: this.room.tutorialMode === true,
-          setupMoves: this.mode?.setupMoves ?? [],
-          moves: this.replayMoves,
-          winner: this.room.game.winner,
-          finishedAt,
-        });
+        const replay = this.replayTruncated
+          ? null
+          : buildReplayRecord({
+              seed: this.seed,
+              difficulty: this.room.botDifficulty,
+              daily: this.room.dailyChallenge ?? null,
+              tutorial: this.room.tutorialMode === true,
+              setupMoves: this.mode?.setupMoves ?? [],
+              moves: this.replayMoves,
+              winner: this.room.game.winner,
+              finishedAt,
+            });
         this.matchHistory = [
           {
             matchNumber,

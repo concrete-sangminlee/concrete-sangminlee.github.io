@@ -71,6 +71,7 @@ import {
   currentGauntletStage,
   createSurvivalState,
   recordSurvival,
+  survivalGameSeed,
   scoreTimeAttack,
   GAUNTLET_TIERS,
   PUZZLE_RUSH_LENGTH,
@@ -1594,11 +1595,9 @@ function exitLocalSolo() {
   if (tutorialMachine.active) {
     tutorialMachine.finish("skipped");
   }
-  localSoloRuntime?.clearBotTimer();
+  retireLocalSoloRuntime();
   localSoloRuntime = null;
   activeModeContext = null;
-  pendingModeShare = null;
-  pendingReplayToSave = null;
   hideHintCallout();
   setGameSheetOpen(false);
   setGamePanelsOpen(false);
@@ -2186,7 +2185,10 @@ function applyRoomSnapshot(payload) {
   const snapshotYourRole = source.yourRole === "spectator" ? "spectator" : source.yourRole === "player" ? "player" : source.yourSeatIndex == null ? "none" : "player";
   clientState.yourRole = snapshotYourRole;
   clientState.yourSeatIndex =
-    snapshotYourRole === "spectator" ? null : clampInt(source.yourSeatIndex, null, 0, Math.max(0, seats.length - 1));
+    // `== null` first: Number(null) is 0, so a detached snapshot (yourSeatIndex: null) read as seat 0.
+    snapshotYourRole === "spectator" || source.yourSeatIndex == null
+      ? null
+      : clampInt(source.yourSeatIndex, null, 0, Math.max(0, seats.length - 1));
   clientState.teamSize = requestedTeamSize;
   clientState.requiredPlayers = Math.max(requestedTeamSize * 2, Math.max(requiredPlayers, seats.length || requestedTeamSize * 2));
   clientState.occupiedSeats =
@@ -2316,6 +2318,21 @@ function maybeAutoJoinSharedRoom() {
   render();
 }
 
+// A new local game replaces the runtime. The old one's pending bot move (a timer, or a
+// worker answer) must not land in the new game, and the per-game bookkeeping starts over:
+// every runtime numbers its matches from 1, so a stale counter skipped the new game's first
+// result (a daily played after the tutorial was never recorded) and offered the previous
+// game's replay on the new result screen.
+function retireLocalSoloRuntime() {
+  if (localSoloRuntime) {
+    localSoloRuntime.clearBotTimer();
+    localSoloRuntime.onSnapshot = null;
+  }
+  lastRecordedLocalMatchNumber = 0;
+  pendingReplayToSave = null;
+  pendingModeShare = null;
+}
+
 function startOfflineSolo(options = {}) {
   const daily = options.daily === true;
   const tutorial = options.tutorial === true;
@@ -2351,6 +2368,7 @@ function startOfflineSolo(options = {}) {
   }
   clientState.roomCode = "";
   updateUrlRoom();
+  retireLocalSoloRuntime();
   localSoloRuntime = new LocalSoloRuntime({
     onSnapshot: applyRoomSnapshot,
     chooseAction: chooseSoloBotAction,
@@ -2412,6 +2430,7 @@ function startSoloContent({ difficulty = clientState.botDifficulty, seed = "", s
   clientState.roomCode = "";
   updateUrlRoom();
   pendingModeShare = null;
+  retireLocalSoloRuntime();
   localSoloRuntime = new LocalSoloRuntime({
     onSnapshot: applyRoomSnapshot,
     chooseAction: chooseSoloBotAction,
@@ -3871,8 +3890,8 @@ function maybeRecordLocalSoloResult() {
   // Solo-mode (puzzle / gauntlet / survival / time-attack) completion is recorded on its own
   // track (stars / mode bests + a mode-tagged progression feed) and returns early, keeping the
   // plain-solo/daily stats path below unchanged.
-  if (latest.mode && typeof latest.mode === "object") {
-    recordSoloModeResult(latest, won, difficulty);
+  if (latest.soloMode) {
+    recordSoloModeResult({ ...latest, mode: latest.soloMode }, won, difficulty);
     return;
   }
   soloStatsCache = recordSoloResult(soloStatsCache, {
@@ -3919,7 +3938,7 @@ function recordSoloModeResult(latest, won, difficulty) {
   let campaignChapterCleared = false;
   let campaignCompleted = false;
   let puzzleRushMedal = "none";
-  let queuedRushLaunch = null;
+  let queuedModeLaunch = null;
 
   if (kind === "puzzle") {
     const puzzle = loadPuzzle(mode.puzzleId);
@@ -4016,27 +4035,52 @@ function recordSoloModeResult(latest, won, difficulty) {
         activeModeContext = { kind: "puzzleRush", run: advanced, puzzleId: nextPuzzle.id };
         pendingModeShare = null;
         // Defer the launch until after progression is recorded below (see the return-less flow).
-        queuedRushLaunch = { puzzle: nextPuzzle, run: advanced };
+        queuedModeLaunch = () => startRushStage(nextPuzzle, advanced);
       }
     }
     announcePolite(
       won ? t("modes.puzzleSolvedFlash", { stars: String(stageStars) }) : t("modes.puzzleFailedFlash")
     );
   } else if (kind === "gauntlet") {
+    // A win advances the ladder to the next (harder) stage; a loss or the last stage ends the
+    // run. The run state rides in the mode object, so a rematch of a stage keeps its place.
     progressionMode = "gauntlet";
-    const cleared = Math.max(0, Math.trunc(Number(mode.stageCleared) || 0));
-    if (cleared > modeStatsCache.gauntletBestCleared) {
-      modeStatsCache = { ...modeStatsCache, gauntletBestCleared: cleared };
+    const advanced = advanceGauntlet(mode.run, { won });
+    if (advanced.cleared > modeStatsCache.gauntletBestCleared) {
+      modeStatsCache = { ...modeStatsCache, gauntletBestCleared: advanced.cleared };
       safeLocalStorage.set(STORAGE_KEYS.modeStats, JSON.stringify(modeStatsCache));
     }
-    pendingModeShare = { kind: "gauntlet", cleared, total: GAUNTLET_TIERS.length };
+    const nextStage = advanced.finished ? null : currentGauntletStage(advanced);
+    if (nextStage) {
+      queuedModeLaunch = () => startGauntletStage(advanced);
+      announcePolite(
+        t("modes.gauntletNextFlash", { cleared: String(advanced.cleared), tier: statsDifficultyLabel(nextStage.difficulty) })
+      );
+    } else {
+      activeModeContext = null;
+      pendingModeShare = { kind: "gauntlet", cleared: advanced.cleared, total: GAUNTLET_TIERS.length };
+      announcePolite(
+        t(advanced.won ? "modes.gauntletWonFlash" : "modes.gauntletOverFlash", {
+          cleared: String(advanced.cleared),
+          total: String(GAUNTLET_TIERS.length),
+        })
+      );
+    }
   } else if (kind === "survival") {
-    const streak = Math.max(0, Math.trunc(Number(mode.streak) || 0));
-    if (streak > modeStatsCache.survivalBestStreak) {
-      modeStatsCache = { ...modeStatsCache, survivalBestStreak: streak };
+    // Each win extends the streak and starts the next seeded game; a loss ends the run.
+    const next = recordSurvival(mode.state, won);
+    if (next.best > modeStatsCache.survivalBestStreak) {
+      modeStatsCache = { ...modeStatsCache, survivalBestStreak: next.best };
       safeLocalStorage.set(STORAGE_KEYS.modeStats, JSON.stringify(modeStatsCache));
     }
-    pendingModeShare = { kind: "survival", best: Math.max(streak, modeStatsCache.survivalBestStreak) };
+    if (next.alive) {
+      queuedModeLaunch = () => startSurvivalGame(next);
+      announcePolite(t("modes.survivalNextFlash", { streak: String(next.current) }));
+    } else {
+      activeModeContext = null;
+      pendingModeShare = { kind: "survival", best: Math.max(next.best, modeStatsCache.survivalBestStreak) };
+      announcePolite(t("modes.survivalOverFlash", { streak: String(next.best) }));
+    }
   } else if (kind === "timeAttack") {
     const scored = scoreTimeAttack({ won, durationMs: latest.durationMs });
     if (TIME_ATTACK_MEDAL_RANK[scored.medal] > TIME_ATTACK_MEDAL_RANK[modeStatsCache.timeAttackBestMedal]) {
@@ -4057,9 +4101,11 @@ function recordSoloModeResult(latest, won, difficulty) {
     puzzleRushMedal,
   });
 
-  // If a puzzle-rush stage chained into the next puzzle, launch it now (after progression recorded).
-  if (queuedRushLaunch) {
-    startRushStage(queuedRushLaunch.puzzle, queuedRushLaunch.run);
+  // Chain into the next stage once this finish is fully recorded. On the next task, not now:
+  // this runs inside applyRoomSnapshot, which goes on to install the FINISHED game's snapshot
+  // after we return, and that used to overwrite the new stage (a frozen board with no hand).
+  if (queuedModeLaunch) {
+    window.setTimeout(queuedModeLaunch, 0);
   }
 }
 
@@ -4285,6 +4331,10 @@ function normalizeMatchHistory(rawHistory) {
           B: Number.isFinite(scoreB) ? Math.max(0, Math.round(scoreB)) : 0,
         },
         mode: rawMode || "multiplayer",
+        // The local runtime tags puzzle / rush / gauntlet / survival / time-attack games with a
+        // mode object. `mode` above keeps only strings, so without this the finish recorder
+        // never saw it and every mode game counted as a plain solo game.
+        soloMode: entry.mode && typeof entry.mode === "object" && !Array.isArray(entry.mode) ? entry.mode : null,
         finishedAt,
         durationMs: Number.isFinite(durationMs) && durationMs > 0 ? Math.max(0, Math.round(durationMs)) : 0,
         // testMode/botDifficulty power the history mode label, daily powers the per-entry
@@ -6583,6 +6633,7 @@ function renderModesModeList() {
     const card = document.createElement("button");
     card.type = "button";
     card.className = "modes-card modes-mode-card";
+    card.dataset.modeKind = mode.kind;
     const title = document.createElement("span");
     title.className = "modes-card-title";
     title.textContent = mode.title;
@@ -6679,6 +6730,31 @@ function startRushStage(puzzle, run) {
   });
 }
 
+function startGauntletStage(run) {
+  const stage = currentGauntletStage(run);
+  if (!stage) return;
+  activeModeContext = { kind: "gauntlet", run, stageIndex: run.stageIndex };
+  startSoloContent({
+    difficulty: stage.difficulty,
+    seed: stage.seed,
+    mode: { kind: "gauntlet", run, stageCleared: run.cleared, difficulty: stage.difficulty },
+    flash:
+      run.stageIndex === 0
+        ? t("modes.gauntletStartFlash", { tier: statsDifficultyLabel(stage.difficulty) })
+        : t("modes.gauntletNextFlash", { cleared: String(run.cleared), tier: statsDifficultyLabel(stage.difficulty) }),
+  });
+}
+
+function startSurvivalGame(state) {
+  activeModeContext = { kind: "survival", state, gameIndex: state.games };
+  startSoloContent({
+    difficulty: state.difficulty,
+    seed: survivalGameSeed(state, state.games),
+    mode: { kind: "survival", state, streak: state.current, difficulty: state.difficulty },
+    flash: state.games === 0 ? t("modes.survivalStartFlash") : t("modes.survivalNextFlash", { streak: String(state.current) }),
+  });
+}
+
 // Start a solo mode (gauntlet stage 1 / survival game 1 / a time-attack game / puzzle-rush run).
 // Each is a seeded solo game; the mode's own progress (best cleared / streak / medal) is tracked
 // at finish.
@@ -6695,24 +6771,9 @@ function startSoloMode(kind) {
     return;
   }
   if (kind === "gauntlet") {
-    const run = buildGauntletRun(`gauntlet-${Date.now().toString(36)}`);
-    const stage = currentGauntletStage(run);
-    activeModeContext = { kind: "gauntlet", run, stageIndex: run.stageIndex };
-    startSoloContent({
-      difficulty: stage.difficulty,
-      seed: stage.seed,
-      mode: { kind: "gauntlet", stageCleared: 0, difficulty: stage.difficulty },
-      flash: t("modes.gauntletStartFlash", { tier: statsDifficultyLabel(stage.difficulty) }),
-    });
+    startGauntletStage(buildGauntletRun(`gauntlet-${Date.now().toString(36)}`));
   } else if (kind === "survival") {
-    const state = createSurvivalState(`survival-${Date.now().toString(36)}`, BOT_MODE_DEFAULT_SURVIVAL);
-    activeModeContext = { kind: "survival", state, gameIndex: 0 };
-    startSoloContent({
-      difficulty: state.difficulty,
-      seed: `s-${state.seed}-0`,
-      mode: { kind: "survival", streak: 0, difficulty: state.difficulty },
-      flash: t("modes.survivalStartFlash"),
-    });
+    startSurvivalGame(createSurvivalState(`survival-${Date.now().toString(36)}`, BOT_MODE_DEFAULT_SURVIVAL));
   } else if (kind === "timeAttack") {
     const seed = `timeattack-${Date.now().toString(36)}`;
     activeModeContext = { kind: "timeAttack", seed };

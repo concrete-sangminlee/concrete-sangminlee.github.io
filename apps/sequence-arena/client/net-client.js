@@ -176,8 +176,13 @@ export function connectSocket() {
     return;
   }
   const protocol = window.location.protocol === "https:" ? "wss" : "ws";
+  // Every handler below acts only while its own socket is the current one: a manual retry
+  // replaces a socket that is still connecting, and the replaced socket's late `close` used
+  // to schedule yet another connection, leaving the current one orphaned.
+  let socket;
   try {
-    clientState.socket = new WebSocket(`${protocol}://${window.location.host}/ws`);
+    socket = new WebSocket(`${protocol}://${window.location.host}/ws`);
+    clientState.socket = socket;
   } catch {
     clientState.reconnectDelayMs = 0;
     clearReconnectCountdownTimer();
@@ -192,8 +197,17 @@ export function connectSocket() {
     return;
   }
 
-  clientState.socket.addEventListener("open", () => {
+  socket.addEventListener("open", () => {
+    if (socket !== clientState.socket) return;
     clientState.socketReady = true;
+    // Each new connection must rejoin the saved room; this flag used to stay set after the
+    // first reconnect, so the second drop left the client off the room while the UI said
+    // "connected" and every action failed.
+    clientState.reconnectAttempted = false;
+    if (clientState.reconnectTimer) {
+      window.clearTimeout(clientState.reconnectTimer);
+      clientState.reconnectTimer = null;
+    }
     clientState.reconnectAttempts = 0;
     clientState.reconnectDelayMs = 0;
     clearReconnectCountdownTimer();
@@ -203,7 +217,8 @@ export function connectSocket() {
     render();
   });
 
-  clientState.socket.addEventListener("message", (event) => {
+  socket.addEventListener("message", (event) => {
+    if (socket !== clientState.socket) return;
     let payload;
     try {
       payload = JSON.parse(event.data);
@@ -359,11 +374,18 @@ export function connectSocket() {
     }
   });
 
-  clientState.socket.addEventListener("close", (event) => {
-    if (clientState.localMode) {
+  socket.addEventListener("close", (event) => {
+    if (clientState.localMode || socket !== clientState.socket) {
       return;
     }
     clientState.socketReady = false;
+    // The server drops a socket's quick-match entry when it closes; a client still showing
+    // "waiting" would wait forever.
+    if (clientState.quickMatchQueued) {
+      clientState.quickMatchQueued = false;
+      clientState.quickMatchStatus = null;
+      setFlashMessage("연결이 끊겨 빠른 대전 대기열에서 빠졌습니다. 다시 연결되면 다시 시작해 주세요.");
+    }
     if (clientState.sessionTakenOver) {
       // Another tab took over this seat — do not reconnect, that would just take it back
       // and start a ping-pong. Show a quiet "this tab is dormant" banner state.
