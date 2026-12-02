@@ -13,8 +13,8 @@
 // both sides always observe the same value:
 //   - storedReplaysCache (read + reassigned here; app.js keeps the `let` declaration so the
 //     initial load owns it) -> getStoredReplays() / setStoredReplays(next).
-//   - pendingReplayToSave (set by app.js's finish hook, read in renderStatus, read/nulled
-//     here) -> getPendingReplay() / setPendingReplay(next).
+//   - pendingReplayToSave (set by app.js's finish hook, read in renderStatus and here) ->
+//     getPendingReplay(); saving marks it saved with markPendingReplaySaved().
 // `replayPreviousFocus` and `activeReplayPlayback` are purely internal to the slice, so their
 // declarations live here. The event-listener registrations moved with the slice into the
 // exported wireReplayControllerEvents(), which app.js calls once right after the bind.
@@ -62,7 +62,7 @@ export function describeReplayRecord(record) {
 export function savePendingReplay() {
   const {
     getPendingReplay,
-    setPendingReplay,
+    markPendingReplaySaved,
     getStoredReplays,
     setStoredReplays,
     MAX_STORED_REPLAYS,
@@ -71,10 +71,11 @@ export function savePendingReplay() {
     announcePolite,
     playSound,
     render,
+    t,
   } = host;
   const pendingReplayToSave = getPendingReplay();
   if (!pendingReplayToSave) {
-    setFlashMessage("저장할 리플레이가 없습니다.");
+    setFlashMessage(t("replay.nothingToSave"));
     render();
     return;
   }
@@ -90,14 +91,16 @@ export function savePendingReplay() {
     [entry, ...getStoredReplays().filter((existing) => existing.id !== entry.id)].slice(0, MAX_STORED_REPLAYS)
   );
   persistStoredReplays();
-  setPendingReplay(null);
-  if (refs.saveReplayBtn) {
-    refs.saveReplayBtn.hidden = true;
-  }
-  setFlashMessage("리플레이를 저장했습니다. 🎬 버튼에서 다시 볼 수 있습니다.");
-  announcePolite("리플레이를 저장했습니다.");
+  // The record stays pending: 분석 보기 still opens it. Only the save button goes away, and
+  // focus moves to the analysis button instead of falling to <body>.
+  markPendingReplaySaved();
+  setFlashMessage(t("replay.savedFlash"));
+  announcePolite(t("replay.saved"));
   playSound("tap");
   render();
+  if (refs.viewAnalysisBtn && !refs.viewAnalysisBtn.hidden) {
+    refs.viewAnalysisBtn.focus({ preventScroll: true });
+  }
 }
 
 // Render one replay snapshot into the player board as a lightweight 10×10 grid of cell

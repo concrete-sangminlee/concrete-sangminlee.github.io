@@ -181,6 +181,9 @@ export const catalog = {
     "solo.exited": "홈으로 돌아왔어요. 데일리 · 퍼즐 · 모드에서 다음 판을 골라 보세요.",
     "history.streak": "{team} {count}연승",
     "solo.started": "오프라인 솔로를 시작했습니다.",
+    "replay.saved": "리플레이를 저장했습니다.",
+    "replay.savedFlash": "리플레이를 저장했습니다. 리플레이 목록에서 다시 볼 수 있어요.",
+    "replay.nothingToSave": "저장할 리플레이가 없습니다.",
     "status.peopleCount": "{n}명",
     "player.defaultName": "플레이어",
     // --- In-game HUD (viewport-locked game layout) ---
@@ -690,6 +693,9 @@ export const catalog = {
     "solo.exited": "Back home. Pick the daily, a puzzle or a mode for your next game.",
     "history.streak": "{team}: {count}-game streak",
     "solo.started": "Offline solo started.",
+    "replay.saved": "Replay saved.",
+    "replay.savedFlash": "Replay saved. Watch it again from the replay list.",
+    "replay.nothingToSave": "There is no replay to save.",
     "status.peopleCount": "{n}",
     "player.defaultName": "Player",
     // --- In-game HUD (viewport-locked game layout) ---

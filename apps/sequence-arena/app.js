@@ -605,6 +605,9 @@ function persistCampaignProgress() {
 }
 // The replay record of the most recently finished local game, offered on the victory card.
 let pendingReplayToSave = null;
+// Saving keeps the finished game's record (the analysis view still needs it) and only hides
+// the save button.
+let pendingReplaySaved = false;
 let lastRecordedLocalMatchNumber = 0;
 // The most recent solo-mode result, staged for the mode-specific ko/en share affordance.
 let pendingModeShare = null;
@@ -2330,6 +2333,7 @@ function retireLocalSoloRuntime() {
   }
   lastRecordedLocalMatchNumber = 0;
   pendingReplayToSave = null;
+  pendingReplaySaved = false;
   pendingModeShare = null;
 }
 
@@ -3702,7 +3706,14 @@ function renderHand() {
       button.classList.add("focused");
     }
     button.disabled = !canChooseCard();
-    button.addEventListener("click", () => setSelectedCard(card.id));
+    button.addEventListener("click", (event) => {
+      setSelectedCard(card.id);
+      // Chosen from the keyboard (detail 0): the next step is a cell, so focus the board,
+      // where the arrow keys move the cursor and Enter places the chip.
+      if (event.detail === 0 && clientState.selectedCardId === card.id && clientState.legalTargets.length > 0) {
+        canvas.focus({ preventScroll: true });
+      }
+    });
 
     const targets = getLegalTargets(clientState.game, card, yourPlayer()?.team);
     // A dead card (both of its cells taken) is dimmed and tagged on every viewport: the text
@@ -3881,6 +3892,7 @@ function maybeRecordLocalSoloResult() {
   // Offer the just-finished game as a saveable replay. Validated defensively so only a
   // sound, reproducible record ever reaches the save/playback path.
   pendingReplayToSave = validateReplayRecord(latest.replay);
+  pendingReplaySaved = false;
   if (latest.tutorial === true) {
     // Guided practice games are deliberately excluded from solo stats and daily records.
     return;
@@ -5172,7 +5184,7 @@ function renderStatus() {
   if (refs.saveReplayBtn) {
     // A replay is offered only for a finished local game whose reproducible record was
     // captured. Networked games have no replay (client lacks full state).
-    refs.saveReplayBtn.hidden = !(winnerMeta && clientState.localMode && pendingReplayToSave);
+    refs.saveReplayBtn.hidden = !(winnerMeta && clientState.localMode && pendingReplayToSave && !pendingReplaySaved);
   }
   if (refs.viewAnalysisBtn) {
     // The offline analysis is offered for the same finished local games that carry a replay —
@@ -5419,6 +5431,7 @@ function syncWakeLock() {
 document.addEventListener("visibilitychange", syncWakeLock);
 
 function render() {
+  const focusBefore = document.activeElement;
   try {
     refs.activeRoomCode.textContent = clientState.roomCode || "미접속";
     refs.flashMessage.textContent = clientState.flashMessage;
@@ -5449,6 +5462,7 @@ function render() {
     // ResizeObserver + rAF round trip later, so the first frames are never painted too small.
     if (syncBoardCanvasResolution()) drawBoard();
     syncHintCallout();
+    restoreLostFocus(focusBefore);
   } catch (error) {
     // Never let a single broken render wedge the entire game loop. Beacon at most once per
     // RENDER_ERROR_REPORT_COOLDOWN_MS so a transient error does not silence late-session
@@ -5463,6 +5477,38 @@ function render() {
       }
     }
   }
+}
+
+// Controls that handle Enter / Space / arrows themselves. The board canvas is focusable but
+// is driven by the game keys.
+function ownsNavigationKeys(element) {
+  if (!(element instanceof Element) || element === document.body || element === canvas) return false;
+  return Boolean(element.closest('button, a[href], select, summary, [role="button"], [role="tab"], [role="link"]'));
+}
+
+// A render rebuilds the hand and hides the start, step and rematch buttons. When that takes
+// away the focused control, move focus to what the turn needs next instead of dropping it to
+// <body> (keyboard and screen-reader users had to Tab from the top after every step).
+function restoreLostFocus(previous) {
+  if (!(previous instanceof HTMLElement) || previous === document.body) return;
+  const lost =
+    !previous.isConnected || previous.disabled || Boolean(previous.closest("[hidden]")) || previous.getClientRects().length === 0;
+  if (!lost) return;
+  const current = document.activeElement;
+  if (current && current !== document.body && current !== previous) return;
+  nextFocusTarget()?.focus({ preventScroll: true });
+}
+
+function nextFocusTarget() {
+  if (!clientState.game || clientState.yourRole === "spectator") return null;
+  if (isYourTurn()) {
+    const step = clientState.pendingStep?.type;
+    if (step === "discard" && refs.discardPileBtn && !refs.discardPileBtn.disabled) return refs.discardPileBtn;
+    if (step === "draw" && refs.deckPileBtn && !refs.deckPileBtn.disabled) return refs.deckPileBtn;
+    const card = refs.handContainer.querySelectorAll(".card-button")[clientState.keyboardHandIndex];
+    if (card && !card.disabled) return card;
+  }
+  return canvas.getClientRects().length > 0 ? canvas : null;
 }
 
 function updateBoardSummary() {
@@ -6130,11 +6176,13 @@ refs.gameSidePanels?.addEventListener("focusout", (event) => {
 // Outside pointerdown closes the sheet/drawer (the trigger's own click toggles it).
 document.addEventListener("pointerdown", (event) => {
   if (!(event.target instanceof Node)) return;
+  // A tap on the scrim leaves nothing focused once the panel hides; send focus back to the
+  // trigger when it was inside the panel.
   if (gameChrome.sheetOpen && !refs.gatewayPanel?.contains(event.target) && !refs.gameSettingsBtn?.contains(event.target)) {
-    setGameSheetOpen(false);
+    setGameSheetOpen(false, { restoreFocus: Boolean(refs.gatewayPanel?.contains(document.activeElement)) });
   }
   if (gameChrome.drawerOpen && !refs.gameSidePanels?.contains(event.target) && !refs.gamePanelsBtn?.contains(event.target)) {
-    setGamePanelsOpen(false);
+    setGamePanelsOpen(false, { restoreFocus: Boolean(refs.gameSidePanels?.contains(document.activeElement)) });
   }
 });
 
@@ -7366,8 +7414,8 @@ bindReplayControllerContext({
     storedReplaysCache = next;
   },
   getPendingReplay: () => pendingReplayToSave,
-  setPendingReplay: (next) => {
-    pendingReplayToSave = next;
+  markPendingReplaySaved: () => {
+    pendingReplaySaved = true;
   },
 });
 wireReplayControllerEvents();
@@ -7922,6 +7970,20 @@ document.addEventListener("keydown", (event) => {
   // Focus inside the in-game settings sheet / chat drawer: let its own controls own the keys
   // (Escape is handled by the capture listener in the P3a controller).
   if (isFocusInGameOverlay(activeElement)) {
+    return;
+  }
+
+  // Enter, Space and the arrow keys belong to the focused control. The shortcuts below used to
+  // run whatever had focus: Enter on 선택 취소 placed the chip, Enter on 도움말 selected a card.
+  // Only the board, the page itself and the hand cards keep the game keys.
+  const navigationKey = key === "enter" || key === " " || key.startsWith("arrow");
+  const focusedCard = activeElement instanceof Element ? activeElement.closest("#hand-container .card-button") : null;
+  if (focusedCard) {
+    const index = Array.prototype.indexOf.call(refs.handContainer.querySelectorAll(".card-button"), focusedCard);
+    if (index >= 0) clientState.keyboardHandIndex = index;
+    // The card's own click handler selects the focused card (not the stale keyboard index).
+    if (key === "enter" || key === " ") return;
+  } else if (navigationKey && ownsNavigationKeys(activeElement)) {
     return;
   }
 
