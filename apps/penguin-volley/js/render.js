@@ -154,13 +154,13 @@ function applyArena(g, arena) {
         g.fill();
         g.fillStyle = '#eef3ff';
         g.beginPath();
-        g.arc(660, 70, 30, 0, Math.PI * 2);
+        g.arc(660, 70, 35, 0, Math.PI * 2); // covers the darkened sun disc (r 34)
         g.fill();
         g.save();
         g.clip(); // the moon disc just drawn
         g.fillStyle = '#6a89ab'; // the sky plus halo at this height
         g.beginPath();
-        g.arc(674, 62, 26, 0, Math.PI * 2);
+        g.arc(676, 61, 30, 0, Math.PI * 2);
         g.fill();
         g.restore();
         g.fillStyle = 'rgba(255,255,220,0.9)';
