@@ -318,27 +318,73 @@ export function standingHitGrade(age) {
     return age >= PERFECT_SWING_START && age <= PERFECT_SWING_END ? 'perfect' : 'good';
 }
 
+// Standing power hits start below the net top, so a fixed angle either hits
+// the net from the back court or flies out over the far wall from the front.
+// Instead each aim asks for a clearance over the net and takes the flattest
+// launch that gets it and still lands in the far court.
+const POWER_CLEARANCE = { drive: 8, normal: 30, lob: 110 };
+const POWER_GOOD_EXTRA_CLEARANCE = 14; // an early or late swing rises more
+const POWER_SPEED = { perfect: 18.5, good: 16 };
+const POWER_AWAY_SCALE = 0.8; // holding away from the net: softer, shorter
+
+/** Does a launch from (x, y) pass `clearance` px above the net and land on the far side? */
+function powerShotClears(side, x, y, vx, vy, clearance) {
+    const b = { x, y, vx, vy, angle: 0, touches: 0, touchSeq: 0, lastSide: side };
+    const fixed = () => 0.5;
+    const events = [];
+    for (let t = 1; t <= 120; t++) {
+        moveBall(b, fixed, events);
+        if (events.some(e => e.type === 'net')) return false;
+        const crossed = side === 0 ? b.x >= NET.x : b.x <= NET.x;
+        if (crossed) {
+            if (b.y > NET.top - NET.halfW - BALL_R - clearance) return false;
+            break;
+        }
+        if (b.y + BALL_R >= GROUND) return false;
+        if (t === 120) return false;
+    }
+    const land = predictLanding({ x, y, vx, vy, angle: 0, lastSide: side });
+    return !!land && land.side !== side;
+}
+
 /**
- * Bounded velocity for a standing power hit. Up/down choose the arc; holding
- * toward the net drives it flatter, while holding away pulls it shorter.
+ * Velocity for a standing power hit from contact point `ball`. Down drives it
+ * low over the tape, up lobs it, no vertical key is in between. Holding away
+ * from the net softens it. A Perfect swing is faster and keeps its clearance;
+ * a good one is slower and rises a little more.
  * @param {0 | 1} side
  * @param {{ up?: boolean, down?: boolean, left?: boolean, right?: boolean }} inp
  * @param {'perfect' | 'good'} [grade]
+ * @param {{ x: number, y: number }} [ball] contact point (defaults to a home-court contact)
  */
-export function standingHitVelocity(side, inp, grade = 'good') {
+export function standingHitVelocity(side, inp, grade = 'good', ball) {
     const toNet = side === 0 ? 1 : -1;
+    const x = ball && Number.isFinite(ball.x) ? ball.x : HOME_X[side];
+    const y = ball && Number.isFinite(ball.y) ? ball.y : GROUND - PLAYER.hitY - PLAYER.hitR;
     const vertical = (inp.down ? 1 : 0) - (inp.up ? 1 : 0);
     const held = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
-    const horizontal = held * toNet; // 1 = toward, -1 = away
-    let x = 1;
-    let y = -0.32;
-    if (vertical < 0) { x = 0.76; y = -0.65; }
-    else if (vertical > 0) { x = 0.78; y = 0.62; }
-    if (horizontal > 0) x *= 1.18;
-    else if (horizontal < 0) x *= 0.7;
-    const length = Math.hypot(x, y);
-    const speed = grade === 'perfect' ? 18.5 : 16;
-    return { vx: toNet * speed * x / length, vy: speed * y / length };
+    const away = held * toNet < 0;
+    const aim = vertical > 0 ? 'drive' : vertical < 0 ? 'lob' : 'normal';
+    const clearance = POWER_CLEARANCE[aim] + (grade === 'perfect' ? 0 : POWER_GOOD_EXTRA_CLEARANCE);
+    const full = grade === 'perfect' ? POWER_SPEED.perfect : POWER_SPEED.good;
+    // Flattest angle first. A soft shot that cannot reach falls back to full
+    // speed; a hard shot that would sail over the far wall and back is tried
+    // softer; a clearance that cannot be met falls back to just clearing.
+    const scales = away ? [POWER_AWAY_SCALE, 1, 0.7, 0.55] : [1, 0.85, 0.7, 0.55];
+    for (const need of [clearance, 0]) {
+        for (const scale of scales) {
+            const speed = full * scale;
+            for (let deg = 4; deg <= 80; deg += 2) {
+                const r = (deg * Math.PI) / 180;
+                const vx = toNet * speed * Math.cos(r);
+                const vy = -speed * Math.sin(r);
+                if (powerShotClears(side, x, y, vx, vy, need)) return { vx, vy };
+            }
+        }
+    }
+    // Pressed against the net or a wall: pop it straight up and over.
+    const r = (70 * Math.PI) / 180;
+    return { vx: toNet * full * 0.55 * Math.cos(r), vy: -full * 0.55 * Math.sin(r) };
 }
 
 function contactCandidate(p, b) {
@@ -371,7 +417,7 @@ function touchBall(p, b, events, contact = contactCandidate(p, b)) {
     let grade;
     if (p.state === 'ground' && p.swing > 0) {
         grade = standingHitGrade(p.swingAge);
-        const v = standingHitVelocity(p.side, inp, grade);
+        const v = standingHitVelocity(p.side, inp, grade, b);
         b.vx = v.vx;
         b.vy = v.vy;
         p.swing = 0;

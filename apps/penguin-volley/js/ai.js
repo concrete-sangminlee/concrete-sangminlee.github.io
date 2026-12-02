@@ -8,9 +8,14 @@ import { GROUND, NET, BALL_R, HOME_X, moveBall, hitCircle, spikeVelocity, standi
 // react: frames before the CPU responds after the opponent touches the ball
 // (a person needs roughly 150-300 ms).
 const LEVELS = {
-    easy: { replan: 14, noise: 40, attack: 0.3, dive: false, pick: 0, reach: 40, react: 18, serveRead: 0.15, powerHit: 0.45, swingError: 3, powerAim: 0.25 },
-    normal: { replan: 7, noise: 18, attack: 0.65, dive: true, pick: 0.6, reach: 52, react: 13, serveRead: 0.55, powerHit: 0.75, swingError: 1, powerAim: 0.65 },
-    hard: { replan: 3, noise: 5, attack: 0.95, dive: true, pick: 1, reach: 62, react: 9, serveRead: 0.85, powerHit: 1, swingError: 0, powerAim: 1 },
+    // powerHit: chance to try a timed standing hit on an incoming ball;
+    // swingError: frames of timing spread; powerAim: chance to pick the best aim.
+    // Easy stays close to the original Easy and Hard close to the original
+    // Hard; Normal sits midway. Share of points over 60 CPU-vs-CPU matches to
+    // 15 (Arcade): normal-easy 70%, hard-normal 73%, hard-easy 79%.
+    easy: { replan: 14, noise: 40, attack: 0.3, dive: false, pick: 0, reach: 40, react: 18, serveRead: 0.15, powerHit: 0.05, swingError: 4, powerAim: 0.2 },
+    normal: { replan: 5, noise: 13, attack: 0.75, dive: true, pick: 0.75, reach: 56, react: 12, serveRead: 0.65, powerHit: 0.45, swingError: 2, powerAim: 0.6 },
+    hard: { replan: 3, noise: 7, attack: 0.95, dive: true, pick: 0.9, reach: 62, react: 10, serveRead: 0.85, powerHit: 0.65, swingError: 1, powerAim: 0.75 },
 };
 export const AI_LEVELS = Object.keys(LEVELS);
 
@@ -34,6 +39,9 @@ export function createAI(side, level = 'normal', seed = 7) {
         swingArmed: true,
         swingKeys: null,
         swingTouchSeq: -1,
+        swingPlanSeq: -1,
+        swingGo: false,
+        swingLead: 5,
         upLast: false,
         hitLast: false,
     };
@@ -125,7 +133,7 @@ function choosePowerAim(ai, world) {
     const b = world.ball;
     const opp = world.players[1 - ai.side];
     const options = POWER_AIMS.map(keys => {
-        const v = standingHitVelocity(ai.side, keys, 'perfect');
+        const v = standingHitVelocity(ai.side, keys, 'perfect', b);
         const land = landing({ ...b, vx: v.vx, vy: v.vy });
         const good = land && land.side !== ai.side;
         const score = good ? Math.abs(land.x - opp.x) - land.t : -Infinity;
@@ -196,9 +204,16 @@ export function aiInput(ai, world) {
     // Start a standing swing near a predicted descending contact. Difficulty
     // controls both timing spread and how often the AI selects its best aim.
     if (!input.hit && p.state === 'ground' && p.swing === 0 && ai.plan && Math.abs(dx) <= 5 && ballMine && b.vy > 0 && ai.swingArmed) {
+        // Decide once per incoming ball. Rolling every frame of the approach
+        // made even a small powerHit rate fire on most balls and biased the
+        // timing early.
+        if (ai.swingPlanSeq !== b.touchSeq) {
+            ai.swingPlanSeq = b.touchSeq;
+            ai.swingGo = ai.rng() < cfg.powerHit;
+            ai.swingLead = 5 + Math.round((ai.rng() - 0.5) * 2 * cfg.swingError);
+        }
         const contactIn = standingContactIn(b, p);
-        const timingError = Math.round((ai.rng() - 0.5) * 2 * cfg.swingError);
-        if (contactIn && contactIn <= 5 + timingError && ai.rng() < cfg.powerHit) {
+        if (ai.swingGo && contactIn && contactIn <= ai.swingLead) {
             ai.swingKeys = choosePowerAim(ai, world);
             ai.swingArmed = false;
             ai.swingTouchSeq = b.touchSeq;
