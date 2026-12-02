@@ -55,17 +55,24 @@ function normalizeMove(raw) {
   return { type, cardId, targetCellId };
 }
 
-// Build a clean, self-contained replay record from raw match data. Copies the move list so
-// later mutation of the caller's array cannot alias into the record.
-export function buildReplayRecord({ seed, difficulty, daily = null, tutorial = false, moves = [], winner = null, finishedAt = "" } = {}) {
-  const cleanMoves = [];
+function normalizeMoveList(moves) {
+  const clean = [];
   if (Array.isArray(moves)) {
     for (const move of moves) {
       const normalized = normalizeMove(move);
-      if (normalized) cleanMoves.push(normalized);
-      if (cleanMoves.length >= MAX_REPLAY_MOVES) break;
+      if (normalized) clean.push(normalized);
+      if (clean.length >= MAX_REPLAY_MOVES) break;
     }
   }
+  return clean;
+}
+
+// Build a clean, self-contained replay record from raw match data. Copies the move list so
+// later mutation of the caller's array cannot alias into the record. `setupMoves` is the
+// puzzle prefix that builds a puzzle's starting position; it is replayed before `moves`.
+export function buildReplayRecord({ seed, difficulty, daily = null, tutorial = false, setupMoves = [], moves = [], winner = null, finishedAt = "" } = {}) {
+  const cleanSetupMoves = normalizeMoveList(setupMoves);
+  const cleanMoves = normalizeMoveList(moves);
   const cleanDaily =
     daily && typeof daily === "object" && typeof daily.dateKey === "string" && Number.isFinite(Number(daily.number))
       ? { dateKey: daily.dateKey, number: Math.max(1, Math.trunc(Number(daily.number))) }
@@ -76,6 +83,8 @@ export function buildReplayRecord({ seed, difficulty, daily = null, tutorial = f
     difficulty: normalizeBotDifficulty(difficulty),
     daily: cleanDaily,
     tutorial: tutorial === true,
+    // Only puzzle replays carry a setup prefix; plain records keep their old shape.
+    ...(cleanSetupMoves.length > 0 ? { setupMoves: cleanSetupMoves } : {}),
     moves: cleanMoves,
     winner: winner === "A" || winner === "B" ? winner : null,
     finishedAt: typeof finishedAt === "string" ? finishedAt.slice(0, 40) : "",
@@ -96,11 +105,21 @@ export function validateReplayRecord(raw) {
     if (!normalized) return null;
     moves.push(normalized);
   }
+  const setupMoves = [];
+  if (raw.setupMoves !== undefined) {
+    if (!Array.isArray(raw.setupMoves) || raw.setupMoves.length > MAX_REPLAY_MOVES) return null;
+    for (const move of raw.setupMoves) {
+      const normalized = normalizeMove(move);
+      if (!normalized) return null;
+      setupMoves.push(normalized);
+    }
+  }
   return buildReplayRecord({
     seed,
     difficulty: raw.difficulty,
     daily: raw.daily,
     tutorial: raw.tutorial,
+    setupMoves,
     moves,
     winner: raw.winner,
     finishedAt: raw.finishedAt,
@@ -139,7 +158,7 @@ export function encodeReplayString(record) {
 export function decodeReplayString(encoded) {
   if (typeof encoded !== "string" || encoded.length === 0) return null;
   // Bound the input so a hostile megabyte paste cannot blow up JSON.parse.
-  if (encoded.length > MAX_REPLAY_MOVES * 64 + 4096) return null;
+  if (encoded.length > MAX_REPLAY_MOVES * 2 * 64 + 4096) return null;
   let parsed;
   try {
     parsed = JSON.parse(fromBase64(encoded.trim()));
@@ -158,29 +177,49 @@ function drainPendingSteps(game, seatIndex, rng) {
   if (game.pendingStep?.type === "draw") drawReplacementCard(game, seatIndex, rng);
 }
 
+// Apply one recorded initiating move for whoever is to move, plus its follow-up steps.
+// Returns false when the game is over or the move is illegal.
+function applyRecordedMove(game, move, rng) {
+  if (game.phase !== "playing") return false;
+  const current = getCurrentPlayer(game);
+  if (!current) return false;
+  const seatIndex = current.seatIndex;
+  let ok = false;
+  if (move.type === "play") {
+    ok = playCard(game, seatIndex, move.cardId, move.targetCellId, rng).ok;
+  } else if (move.type === "discard_dead") {
+    ok = discardDeadCard(game, seatIndex, move.cardId, rng).ok;
+  }
+  drainPendingSteps(game, seatIndex, rng);
+  return ok;
+}
+
+// The seeded game at the position the recorded `moves` start from: the fresh deal, or for a
+// puzzle the deal advanced through its setup prefix (as shared/local-solo.js does at start).
+// Returns { game, rng } sharing the one seeded stream the rest of the replay continues.
+export function buildReplayStartGame(record) {
+  const rng = createSeededRng(record.seed);
+  const game = createGame(REPLAY_SEATS, rng);
+  for (const move of record.setupMoves || []) {
+    if (!applyRecordedMove(game, move, rng)) break;
+  }
+  return { game, rng };
+}
+
 // Re-create the seeded game and re-apply the recorded moves, reproducing the identical
-// final state. Returns { game, snapshots } where snapshots[0] is the initial deal and each
+// final state. Returns { game, snapshots } where snapshots[0] is the starting position and each
 // subsequent entry is the state after applying that move (so the UI can step through it).
 export function replayGame(record) {
   const clean = validateReplayRecord(record);
   if (!clean) {
     throw new Error("replayGame: invalid replay record");
   }
-  const rng = createSeededRng(clean.seed);
-  const game = createGame(REPLAY_SEATS, rng);
+  const { game, rng } = buildReplayStartGame(clean);
   const snapshots = [serializeViewerGame(game, 0)];
 
   for (const move of clean.moves) {
     if (game.phase !== "playing") break;
-    const current = getCurrentPlayer(game);
-    if (!current) break;
-    const seatIndex = current.seatIndex;
-    if (move.type === "play") {
-      playCard(game, seatIndex, move.cardId, move.targetCellId, rng);
-    } else if (move.type === "discard_dead") {
-      discardDeadCard(game, seatIndex, move.cardId, rng);
-    }
-    drainPendingSteps(game, seatIndex, rng);
+    applyRecordedMove(game, move, rng);
     snapshots.push(serializeViewerGame(game, 0));
   }
 

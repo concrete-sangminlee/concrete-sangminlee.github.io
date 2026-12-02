@@ -7,6 +7,7 @@ import {
   drawReplacementCard,
   getLegalTargets,
   playCard,
+  sequencesCompletedByPlacing,
 } from "./game-core.js";
 import { hashStringToSeed } from "./rng.js";
 
@@ -14,6 +15,10 @@ const SCORE = {
   win: 2_000_000,
   sequence: 320_000,
   blockWin: 260_000,
+  // Taking away a cell where the opponent wins on the spot. Above `sequence`, so the bot no
+  // longer makes a sequence that does not win (or chips at several threes) while the
+  // opponent completes its last one next turn; below `win`, so winning now still comes first.
+  stopWin: 1_000_000,
   blockStrong: 8_000,
   makeFour: 7_200,
   makeThree: 1_200,
@@ -249,7 +254,70 @@ function scoreRemoval(game, player, card, targetCellId, difficulty) {
   return score;
 }
 
-function scoreCandidate(game, player, candidate, difficulty) {
+// Empty cells where one opponent chip wins the game outright.
+function opponentWinningCells(game, team) {
+  const opponent = opponentTeam(team);
+  const needed = REQUIRED_SEQUENCES - game.teamScores[opponent];
+  const cells = [];
+  for (const cell of game.board) {
+    if (!cell.corner && cell.chip == null && sequencesCompletedByPlacing(game, opponent, cell.id) >= needed) {
+      cells.push(cell.id);
+    }
+  }
+  return cells;
+}
+
+// How likely the opponent can put a chip on `cellId` next turn, from what `player` can see:
+// each board card exists twice and there are four two-eyed jacks, so copies already in the
+// discard pile or in the player's own hand cannot be in the opponent's. A cell whose card and
+// every wild jack are accounted for cannot be reached at all. Strong players count cards
+// like this; without it the bot spent its move on a threat the opponent could not carry out.
+function threatReachability(game, player, cellId) {
+  const label = game.board[cellId].label;
+  let seenCopies = 0;
+  let seenWild = 0;
+  for (const card of [...game.discardPile, ...player.hand]) {
+    if (card.label === label) seenCopies += 1;
+    if (card.action === "placeWild") seenWild += 1;
+  }
+  return Math.max(0, 2 - seenCopies) + Math.max(0, 4 - seenWild) * 0.25;
+}
+
+// Threat cells with their reachability, or null when there is nothing to answer.
+function weighThreats(game, player, threatCells) {
+  if (!threatCells || threatCells.length === 0) {
+    return null;
+  }
+  const weights = new Map(threatCells.map((cellId) => [cellId, threatReachability(game, player, cellId)]));
+  const total = [...weights.values()].reduce((sum, weight) => sum + weight, 0);
+  return total > 0 ? { weights, total } : null;
+}
+
+function threatWeightWithout(game, player, removedCellId, weighed) {
+  const cell = game.board[removedCellId];
+  const chip = cell.chip;
+  cell.chip = null;
+  try {
+    return opponentWinningCells(game, player.team).reduce((sum, cellId) => sum + (weighed.weights.get(cellId) ?? 0), 0);
+  } finally {
+    cell.chip = chip;
+  }
+}
+
+// Share of the opponent's reachable winning threat this move takes away, scaled to stopWin.
+function scoreThreatResponse(game, player, card, targetCellId, weighed) {
+  if (!weighed) {
+    return 0;
+  }
+  if (card.action === "remove") {
+    const removed = weighed.total - threatWeightWithout(game, player, targetCellId, weighed);
+    return removed > 0 ? (SCORE.stopWin * removed) / weighed.total : 0;
+  }
+  const weight = weighed.weights.get(targetCellId) ?? 0;
+  return weight > 0 ? (SCORE.stopWin * weight) / weighed.total : 0;
+}
+
+function scoreCandidate(game, player, candidate, difficulty, threats = null) {
   if (candidate.type === "discard_dead") {
     const trial = cloneGame(game);
     const result = discardDeadCard(trial, player.seatIndex, candidate.cardId, () => 0.5);
@@ -261,11 +329,12 @@ function scoreCandidate(game, player, candidate, difficulty) {
     return Number.NEGATIVE_INFINITY;
   }
 
+  const threatScore = scoreThreatResponse(game, player, card, candidate.targetCellId, threats);
   if (card.action === "remove") {
-    return scoreRemoval(game, player, card, candidate.targetCellId, difficulty);
+    return scoreRemoval(game, player, card, candidate.targetCellId, difficulty) + threatScore;
   }
 
-  return scorePlacement(game, player, card, candidate.targetCellId, difficulty);
+  return scorePlacement(game, player, card, candidate.targetCellId, difficulty) + threatScore;
 }
 
 function compareCandidates(left, right) {
@@ -319,10 +388,13 @@ function buildCandidates(game, player) {
 export function scoreAllCandidates(game, player, difficulty = BOT_DIFFICULTIES.smart) {
   const staticDifficulty = difficulty === BOT_DIFFICULTIES.master ? BOT_DIFFICULTIES.smart : difficulty;
   const candidates = buildCandidates(game, player);
+  // MASTER uses this only to order its search (which sees the threat itself); everyone else
+  // (SMART hints, analysis) gets the same threat response SMART plays with.
+  const threats = difficulty === BOT_DIFFICULTIES.master ? null : weighThreats(game, player, opponentWinningCells(game, player.team));
   const scored = candidates
     .map((candidate) => ({
       ...candidate,
-      score: scoreCandidate(game, player, candidate, staticDifficulty),
+      score: scoreCandidate(game, player, candidate, staticDifficulty, threats),
     }))
     .filter((candidate) => Number.isFinite(candidate.score));
   scored.sort(compareCandidates);
@@ -884,6 +956,35 @@ function gmOrderedCandidates(game, player, limit, ttBestMove) {
   return keyed.slice(0, limit).map((entry) => entry.candidate);
 }
 
+// When the opponent can win on the spot, the moves that stop it (a chip on the winning cell, or
+// a removal that breaks its line) must be searched even if the shallow ordering ranks them
+// below the root width; the search then judges them with full lookahead. Removals rank low in
+// orderingKey, so without this the only saving move could be cut and every searched move lost.
+function withThreatResponses(game, player, candidates) {
+  const threatCells = opponentWinningCells(game, player.team);
+  if (threatCells.length === 0) {
+    return candidates;
+  }
+  const searched = new Set(candidates.map((candidate) => `${candidate.cardId}:${candidate.targetCellId}`));
+  const extra = [];
+  for (const candidate of buildCandidates(game, player)) {
+    if (candidate.type !== "play_card" || searched.has(`${candidate.cardId}:${candidate.targetCellId}`)) {
+      continue;
+    }
+    const card = player.hand.find((entry) => entry.id === candidate.cardId);
+    const answers =
+      card?.action === "remove"
+        ? threatWeightWithout(game, player, candidate.targetCellId, {
+            weights: new Map(threatCells.map((cellId) => [cellId, 1])),
+          }) < threatCells.length
+        : threatCells.includes(candidate.targetCellId);
+    if (answers) {
+      extra.push(candidate);
+    }
+  }
+  return extra.length > 0 ? [...candidates, ...extra] : candidates;
+}
+
 // Sentinel thrown to abort a depth iteration the moment the time budget is exceeded, so a
 // single deep iteration can never overrun the budget (the between-depths check alone is not
 // enough — one depth-5 iteration can take seconds). Caught in chooseGrandmasterAction, which
@@ -899,15 +1000,34 @@ function gmCheckClock(clock) {
   if (!clock) {
     return;
   }
-  // Sample the clock every few nodes rather than every node (nowFn can be non-trivial).
   clock.ticks += 1;
-  if ((clock.ticks & 0x3f) === 0 && clock.nowFn() >= clock.deadline) {
+  // A node budget is deterministic (same position, same count), unlike the wall clock.
+  if (clock.nodeLimit && clock.ticks > clock.nodeLimit) {
+    throw GM_TIMEOUT;
+  }
+  // Sample the clock every few nodes rather than every node (nowFn can be non-trivial).
+  if (clock.nowFn && (clock.ticks & 0x3f) === 0 && clock.nowFn() >= clock.deadline) {
     throw GM_TIMEOUT;
   }
 }
 
+// Value of a position where the game just ended, `depthLeft` plies of search above the leaf.
+// A decided result is nudged by depthLeft so the search prefers the quickest win and the
+// slowest loss: without it every losing line scored the same, and the tie-break could pick
+// the move that lets the opponent win at once over one that holds out (and might be missed).
+function gmTerminalValue(engine, game, rootTeam, depthLeft) {
+  const value = engine.evalFn(game, rootTeam, game.players[game.currentPlayerIndex].team);
+  if (Math.abs(value) < engine.winValue) {
+    return value;
+  }
+  return value > 0 ? value + depthLeft : value - depthLeft;
+}
+
 function gmSearch(game, toMove, rootTeam, depth, alpha, beta, tt, clock, engine = GM_ENGINE) {
-  if (game.winner || depth === 0) {
+  if (game.winner) {
+    return { value: gmTerminalValue(engine, game, rootTeam, depth), move: null };
+  }
+  if (depth === 0) {
     return { value: engine.evalFn(game, rootTeam, toMove.team), move: null };
   }
   gmCheckClock(clock);
@@ -955,7 +1075,7 @@ function gmSearch(game, toMove, rootTeam, depth, alpha, beta, tt, clock, engine 
     moved = true;
     let value;
     if (next.winner) {
-      value = engine.evalFn(next, rootTeam, next.players[next.currentPlayerIndex].team);
+      value = gmTerminalValue(engine, next, rootTeam, depth);
     } else {
       const responder = nextSeatForTeam(next, next.players[next.currentPlayerIndex].team);
       value = gmSearch(next, responder, rootTeam, depth - 1, alpha, beta, tt, clock, engine).value;
@@ -1003,7 +1123,7 @@ function gmRootSearch(game, player, depth, tt, clock, engine = GM_ENGINE) {
   const rootTeam = player.team;
   const rootKey = hashGamePosition(game, player.team);
   const ttBestMove = tt.get(rootKey)?.bestMove ?? null;
-  const candidates = gmOrderedCandidates(game, player, engine.rootWidth, ttBestMove);
+  const candidates = withThreatResponses(game, player, gmOrderedCandidates(game, player, engine.rootWidth, ttBestMove));
   if (candidates.length === 0) {
     return null;
   }
@@ -1021,7 +1141,7 @@ function gmRootSearch(game, player, depth, tt, clock, engine = GM_ENGINE) {
     }
     let value;
     if (next.winner) {
-      value = engine.evalFn(next, rootTeam, next.players[next.currentPlayerIndex].team);
+      value = gmTerminalValue(engine, next, rootTeam, depth);
     } else {
       const responder = nextSeatForTeam(next, next.players[next.currentPlayerIndex].team);
       value = gmSearch(next, responder, rootTeam, depth - 1, alpha, beta, tt, clock, engine).value;
@@ -1071,6 +1191,7 @@ export function chooseGrandmasterAction(game, player, options = {}, engine = GM_
   }
 
   const fixedDepth = Number.isInteger(options.maxDepth) && options.maxDepth > 0 ? options.maxDepth : null;
+  const nodeLimit = Number.isInteger(options.nodeBudget) && options.nodeBudget > 0 ? options.nodeBudget : null;
   const budgetMs = Number.isFinite(options.budgetMs) ? options.budgetMs : GM_BUDGET_MS;
   const nowFn =
     typeof options.nowFn === "function"
@@ -1084,8 +1205,14 @@ export function chooseGrandmasterAction(game, player, options = {}, engine = GM_
   // to completion ignoring wall-clock time — the deterministic-proof contract. On the live
   // path, the deadline aborts a depth mid-iteration (GM_TIMEOUT) so a single deep iteration
   // can never overrun the budget; the last COMPLETED depth's result is kept.
+  // A fixed-depth search with a node budget stays deterministic: the count, not the clock,
+  // decides when a depth is abandoned, so the same position always gets the same move.
   const startedAt = fixedDepth ? 0 : nowFn();
-  const clock = fixedDepth ? null : { deadline: startedAt + budgetMs, nowFn, ticks: 0 };
+  const clock = fixedDepth
+    ? nodeLimit
+      ? { deadline: Infinity, nowFn: null, ticks: 0, nodeLimit }
+      : null
+    : { deadline: startedAt + budgetMs, nowFn, ticks: 0, nodeLimit };
   let best = null;
 
   for (let depth = 1; depth <= maxDepth; depth += 1) {
@@ -1452,7 +1579,7 @@ export function chooseBotAction(game, player, difficultyValue = BOT_DIFFICULTIES
         nowFn: options.nowFn,
       });
     }
-    return chooseGrandmasterAction(game, player, { maxDepth: GM_DEFAULT_FIXED_DEPTH });
+    return chooseGrandmasterAction(game, player, { maxDepth: GM_DEFAULT_FIXED_DEPTH, nodeBudget: options.nodeBudget });
   }
 
   if (difficulty === BOT_DIFFICULTIES.legend) {
@@ -1471,13 +1598,14 @@ export function chooseBotAction(game, player, difficultyValue = BOT_DIFFICULTIES
         nowFn: options.nowFn,
       });
     }
-    return chooseLegendAction(game, player, { maxDepth: LEGEND_DEFAULT_FIXED_DEPTH });
+    return chooseLegendAction(game, player, { maxDepth: LEGEND_DEFAULT_FIXED_DEPTH, nodeBudget: options.nodeBudget });
   }
 
+  const threats = weighThreats(game, player, opponentWinningCells(game, player.team));
   const scored = candidates
     .map((candidate) => ({
       ...candidate,
-      score: scoreCandidate(game, player, candidate, difficulty),
+      score: scoreCandidate(game, player, candidate, difficulty, threats),
     }))
     .filter((candidate) => Number.isFinite(candidate.score));
 

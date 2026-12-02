@@ -20,7 +20,6 @@
 import {
   BOARD_SIZE,
   DIRECTIONS,
-  createGame,
   discardDeadCard,
   discardPendingCard,
   drawReplacementCard,
@@ -32,8 +31,7 @@ import {
   evaluateGrandmasterPosition,
   scoreAllCandidates,
 } from "./bot-ai.js";
-import { validateReplayRecord } from "./replay.js";
-import { createSeededRng } from "./rng.js";
+import { buildReplayStartGame, validateReplayRecord } from "./replay.js";
 
 // FIXED reference search depth. Analysis compares the human's chosen move to the engine's best
 // available move using the static candidate scorer (scoreAllCandidates) and a single-ply eval
@@ -267,13 +265,6 @@ export function classifyMomentKind({
   return null;
 }
 
-// The two-seat layout replayGame uses (human seat 0 team A, bot seat 1 team B). Kept local so we
-// re-create the identical seeded deal without importing replay's private constant.
-const ANALYSIS_SEATS = [
-  { seatIndex: 0, team: "A", name: "Player 1" },
-  { seatIndex: 1, team: "B", name: "Player 2" },
-];
-
 // Drain the deterministic discard + draw follow-up exactly as the live runtime and replayGame do.
 function drainPendingSteps(game, seatIndex, rng) {
   const pending = game.pendingStep;
@@ -317,8 +308,7 @@ export function analyzeReplay(record) {
   if (!clean) {
     return { evalTimeline: [], moments: [] };
   }
-  const rng = createSeededRng(clean.seed);
-  const game = createGame(ANALYSIS_SEATS, rng);
+  const { game, rng } = buildReplayStartGame(clean);
 
   const evalTimeline = [];
   const candidateMoments = [];

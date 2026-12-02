@@ -101,6 +101,12 @@ import {
   applyStaticTranslations,
   LOCALE_STORAGE_KEY,
 } from "./client/i18n.js";
+import { createBotWorkerChooser, trustedScriptURL } from "./client/bot-worker-client.js";
+import { chooseBotAction } from "./shared/bot-ai.js";
+
+// Solo bot moves for the slow tiers are searched in a Web Worker so the page keeps
+// responding; the worker starts on the first such move.
+const chooseSoloBotAction = createBotWorkerChooser(chooseBotAction);
 
 const STORAGE_KEYS = {
   session: "sequence-arena-session",
@@ -2347,6 +2353,7 @@ function startOfflineSolo(options = {}) {
   updateUrlRoom();
   localSoloRuntime = new LocalSoloRuntime({
     onSnapshot: applyRoomSnapshot,
+    chooseAction: chooseSoloBotAction,
   });
   const dateKey = dailyDateKey();
   if (clientState.soloNextDifficulty && !daily && !tutorial) {
@@ -2407,6 +2414,7 @@ function startSoloContent({ difficulty = clientState.botDifficulty, seed = "", s
   pendingModeShare = null;
   localSoloRuntime = new LocalSoloRuntime({
     onSnapshot: applyRoomSnapshot,
+    chooseAction: chooseSoloBotAction,
   });
   localSoloRuntime.start({
     name,
@@ -8141,29 +8149,11 @@ window.sequenceTest = {
 };
 
 if ("serviceWorker" in navigator) {
-  // Pinned policy for the SW URL specifically — even though the default policy would accept
-  // any string, having this named policy means the explicit register() call site can only
-  // ever target ./service-worker.js, blocking a future XSS that tries to redirect SW
-  // registration to an attacker-controlled URL.
+  // The register() call goes through a pinned Trusted Types policy (client/bot-worker-client.js,
+  // shared with the bot worker) that only produces our own script URLs, so a future XSS
+  // cannot redirect service worker registration to an attacker-controlled URL.
   const SW_URL = "./service-worker.js";
-  let swScriptUrl = SW_URL;
-  if (window.trustedTypes && typeof window.trustedTypes.createPolicy === "function") {
-    try {
-      const swPolicy = window.trustedTypes.createPolicy("sequence-arena-sw-url", {
-        createScriptURL: (input) => {
-          if (input !== SW_URL) {
-            throw new TypeError(`Disallowed Trusted Types script URL: ${input}`);
-          }
-          return input;
-        },
-      });
-      swScriptUrl = swPolicy.createScriptURL(SW_URL);
-    } catch {
-      // If the browser refuses the policy (duplicate name in dev hot reload, etc.), fall
-      // back to the raw string. CSP either doesn't have require-trusted-types-for here or
-      // accepts the existing equivalent policy.
-    }
-  }
+  const swScriptUrl = trustedScriptURL(SW_URL);
   window.addEventListener("load", () => {
     navigator.serviceWorker.register(swScriptUrl)
       .then((registration) => {

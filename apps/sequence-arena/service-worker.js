@@ -1,4 +1,4 @@
-const CACHE_NAME = "sequence-arena-github-pages-v131";
+const CACHE_NAME = "sequence-arena-github-pages-v132";
 // Cache Storage is shared by every app on the origin (github.io user sites host several), so
 // cleanup only ever touches caches this app created.
 const CACHE_PREFIX = "sequence-arena-";
@@ -18,6 +18,8 @@ const APP_SHELL = [
   "./client/stats-view.js",
   "./client/touch-aim.js",
   "./client/boot-guard.js",
+  "./client/bot-worker-client.js",
+  "./client/bot-worker.js",
   "./shared/game-core.js",
   "./shared/bot-ai.js",
   "./shared/local-solo.js",

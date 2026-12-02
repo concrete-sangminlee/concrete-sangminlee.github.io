@@ -339,6 +339,22 @@ function getNewSequences(game, team, anchorCellId) {
   return accepted;
 }
 
+// How many sequences `team` would complete by putting a chip on the empty cell `cellId`, under
+// the same overlap rules as a real move. The game is left unchanged. Lets the bots see the
+// cells where an opponent wins on the spot.
+export function sequencesCompletedByPlacing(game, team, cellId) {
+  const cell = game.board[cellId];
+  if (!cell || cell.corner || cell.chip != null) {
+    return 0;
+  }
+  cell.chip = team;
+  try {
+    return getNewSequences(game, team, cellId).length;
+  } finally {
+    cell.chip = null;
+  }
+}
+
 function registerSequences(game, team, anchorCellId) {
   const newSequences = getNewSequences(game, team, anchorCellId);
   if (newSequences.length === 0) {
@@ -543,7 +559,9 @@ export function serializeViewerGame(game, viewerSeatIndex) {
     lastPlacedCellId: game.lastPlacedCellId,
     currentPlayerIndex: game.currentPlayerIndex,
     currentSeatIndex: current ? current.seatIndex : null,
-    scores: game.teamScores,
+    // A copy: snapshots outlive the move (replay steps, the client's state), and sharing the
+    // live object made every earlier snapshot show the final score.
+    scores: { ...game.teamScores },
     deckCount: game.drawPile.length,
     discardCount: game.discardPile.length,
     discardTopCard: game.discardPile.length ? { ...game.discardPile[game.discardPile.length - 1] } : null,

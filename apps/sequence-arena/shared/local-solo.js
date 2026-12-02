@@ -64,10 +64,17 @@ function makeSeats(sessionId, name) {
 }
 
 export class LocalSoloRuntime {
-  constructor({ onSnapshot = null, timerApi = globalThis, botDelayMs = LOCAL_BOT_DELAY_MS } = {}) {
+  // `chooseAction(game, player, difficulty)` picks the bot's move. It may return the action or
+  // a Promise of it: the browser passes one that runs the search in a Web Worker, because the
+  // top tiers search for up to a second or more on a phone and froze the page meanwhile.
+  constructor({ onSnapshot = null, timerApi = globalThis, botDelayMs = LOCAL_BOT_DELAY_MS, chooseAction = chooseBotAction } = {}) {
     this.onSnapshot = onSnapshot;
     this.timerApi = timerApi;
     this.botDelayMs = botDelayMs;
+    this.chooseAction = chooseAction;
+    // Bumped whenever a pending bot turn must be abandoned, so a search result that arrives
+    // after a restart or a new game is ignored.
+    this.botTurnToken = 0;
     this.room = null;
     this.botTimer = null;
     this.matchNumber = 0;
@@ -86,6 +93,7 @@ export class LocalSoloRuntime {
       this.timerApi.clearTimeout?.(this.botTimer);
     }
     this.botTimer = null;
+    this.botTurnToken += 1;
     if (this.room) {
       this.room.botThinkingSeatIndex = null;
     }
@@ -390,7 +398,37 @@ export class LocalSoloRuntime {
     if (!this.room || this.room.phase !== "playing" || this.room.game?.phase !== "playing") return;
     const current = getCurrentPlayer(this.room.game);
     if (!current || current.seatIndex !== seatIndex) return;
-    const action = chooseBotAction(this.room.game, current, this.room.botDifficulty);
+    const token = this.botTurnToken;
+    let action;
+    try {
+      action = this.chooseAction(this.room.game, current, this.room.botDifficulty);
+    } catch {
+      action = chooseBotAction(this.room.game, current, this.room.botDifficulty);
+    }
+    if (action && typeof action.then === "function") {
+      // Hold the turn (processBotTurn checks botTimer) until the search answers.
+      this.botTimer = BOT_TIMER_PENDING;
+      action.then(
+        (result) => this.resumeBotTurn(seatIndex, token, result),
+        // The worker failed: search here instead so the game never stalls.
+        () => this.resumeBotTurn(seatIndex, token, null, true)
+      );
+      return;
+    }
+    this.applyBotAction(seatIndex, action);
+  }
+
+  resumeBotTurn(seatIndex, token, action, searchHere = false) {
+    if (token !== this.botTurnToken) return;
+    this.botTimer = null;
+    if (!this.room || this.room.phase !== "playing" || this.room.game?.phase !== "playing") return;
+    const current = getCurrentPlayer(this.room.game);
+    if (current?.seatIndex !== seatIndex) return;
+    this.applyBotAction(seatIndex, searchHere ? chooseBotAction(this.room.game, current, this.room.botDifficulty) : action);
+  }
+
+  applyBotAction(seatIndex, action) {
+    const current = getCurrentPlayer(this.room.game);
     let moved = false;
     if (action?.type === "play_card") {
       moved = playCard(this.room.game, current.seatIndex, action.cardId, action.targetCellId, this.rng).ok;
@@ -438,6 +476,7 @@ export class LocalSoloRuntime {
           difficulty: this.room.botDifficulty,
           daily: this.room.dailyChallenge ?? null,
           tutorial: this.room.tutorialMode === true,
+          setupMoves: this.mode?.setupMoves ?? [],
           moves: this.replayMoves,
           winner: this.room.game.winner,
           finishedAt,
