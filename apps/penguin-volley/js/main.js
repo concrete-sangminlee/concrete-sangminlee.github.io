@@ -1052,6 +1052,7 @@ function pause() {
     game.phase = 'paused';
     game.lastEvent = 'paused';
     input.reset();
+    $('#pause-skip').hidden = game.mode !== 'tutorial';
     showOverlay('pause');
     announce();
 }
@@ -1261,6 +1262,7 @@ function bindUI() {
         game.tour ? 'tour' : game.daily ? 'daily' : game.mode === 'demo' || game.mode === 'tutorial' ? 'cpu' : game.mode,
     )));
     $('#lesson-skip').addEventListener('click', skipLesson);
+    $('#pause-skip').addEventListener('click', skipLesson);
     $$('[data-action="menu"]').forEach(b => b.addEventListener('click', toMenu));
     $$('[data-action="resume"]').forEach(b => b.addEventListener('click', resume));
     $('#replay').addEventListener('click', startReplay);
