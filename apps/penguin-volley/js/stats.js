@@ -1,11 +1,14 @@
 // Versioned local records (this browser only): results against each CPU
 // level and format, win streaks, rally/spike totals, engagement counts,
-// completed CPU tours and tutorials, daily-challenge results, and unlocked
-// achievements (id -> YYYY-MM-DD).
+// completed CPU tours and tutorials, daily-challenge and survival results, and
+// unlocked achievements (id -> YYYY-MM-DD). Records can be exported to a file
+// and imported in another browser.
 import { previousDay } from './daily.js';
 
 const KEY = 'penguin-volley-stats';
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
+export const EXPORT_FORMAT = 'penguin-volley-records';
+const IMPORT_MAX_CHARS = 200000;
 const LEVELS = ['easy', 'normal', 'hard'];
 
 const nonnegative = value => Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
@@ -38,6 +41,8 @@ function empty() {
         toursCompleted: 0,
         tutorialsCompleted: 0,
         daily: emptyDaily(),
+        survivalBest: 0,
+        survivalRuns: 0,
         achievements: {},
     };
 }
@@ -80,6 +85,8 @@ function normalizeStats(value) {
         toursCompleted: nonnegative(source.toursCompleted),
         tutorialsCompleted: nonnegative(source.tutorialsCompleted),
         daily: normalizeDaily(source.daily),
+        survivalBest: nonnegative(source.survivalBest),
+        survivalRuns: nonnegative(source.survivalRuns),
         achievements: achievements(source.achievements),
     };
 }
@@ -136,7 +143,8 @@ export function recordMatch(stats, {
         stats.spikes += nonnegative(spikes);
     } else if (mode === '2p') {
         stats.matches2p++;
-    } else if (mode === 'daily') {
+    } else if (mode === 'daily' || mode === 'survival') {
+        // These start behind or keep getting harder: not in the level records.
         stats.spikes += nonnegative(spikes);
     }
     const rally = nonnegative(longestRally);
@@ -186,6 +194,38 @@ export function recordTourComplete(stats) {
     stats.toursCompleted++;
     store(stats);
     return stats;
+}
+
+/** Record a finished survival run of `points`. Returns { stats, improved }. */
+export function recordSurvival(stats, points) {
+    stats = normalizeMutable(stats);
+    const n = nonnegative(points);
+    const improved = n > stats.survivalBest;
+    stats.survivalRuns++;
+    stats.survivalBest = Math.max(stats.survivalBest, n);
+    store(stats);
+    return { stats, improved };
+}
+
+/** The records as a JSON file body. */
+export function exportStats(stats, now = new Date()) {
+    return JSON.stringify({ format: EXPORT_FORMAT, exported: now.toISOString(), stats: normalizeStats(stats) }, null, 2);
+}
+
+/** Records from an exported file, cleaned like saved records; null if it is not one. */
+export function parseImport(text) {
+    if (typeof text !== 'string' || text.length > IMPORT_MAX_CHARS) return null;
+    let data;
+    try { data = JSON.parse(text); } catch { return null; }
+    if (!isObject(data) || data.format !== EXPORT_FORMAT || !isObject(data.stats)) return null;
+    return normalizeStats(data.stats);
+}
+
+/** Replace the saved records with `stats` (from parseImport). */
+export function replaceStats(stats) {
+    const normalized = normalizeStats(stats);
+    store(normalized);
+    return normalized;
 }
 
 export function recordTutorialComplete(stats) {

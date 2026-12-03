@@ -49,7 +49,7 @@ export function createRenderer(canvas) {
         const b = s.world.ball;
         if (!s.hideBall) drawShadow(ctx, b.x, b.y);
         s.world.players.forEach(p => drawShadow(ctx, p.x, p.y - 40, 34));
-        s.world.players.forEach(p => drawPenguin(ctx, p, animT, s.poses?.[p.side]));
+        s.world.players.forEach(p => drawPenguin(ctx, p, animT, s.poses?.[p.side], s.hats?.[p.side]));
         drawParticles(ctx, s.particles);
         if (s.trail?.length) drawTrail(ctx, s.trail);
         if (!s.hideBall) drawBall(ctx, b, s.squash);
@@ -345,7 +345,7 @@ function drawBall(g, b, squash = 0) {
 }
 
 /** A penguin with its feet at (p.x, p.y), facing p.face. pose: 'win' | 'lose'. */
-function drawPenguin(g, p, t, pose) {
+function drawPenguin(g, p, t, pose, hat) {
     g.save();
     g.translate(p.x, p.y);
     g.scale(p.face, 1);
@@ -442,10 +442,133 @@ function drawPenguin(g, p, t, pose) {
     g.closePath();
     g.fill();
 
+    if (hat && hat !== 'none') drawHat(g, hat, t);
+
     // front flipper
     const flapFront = pose === 'win' ? -2.6 : spiking ? -2.5 : swinging ? -1.8 + p.swing * 0.12 : p.state === 'dive' ? -1.2 : pose === 'lose' ? 0.05 : 0.25 + (moving ? Math.sin(t * 0.45) * 0.2 : 0);
     // near flipper sits on the dark side of the body, behind the belly
     flipper(g, -15, -54, flapFront, '#2a374c');
+    g.restore();
+}
+
+/**
+ * A hat in penguin coordinates (feet at 0, facing +x; the head top is near
+ * (2, -89) and the eyes start at y = -83, so hats stay above that line).
+ */
+function drawHat(g, id, t) {
+    g.save();
+    switch (id) {
+    case 'beanie':
+        g.fillStyle = '#ffcf4a';
+        g.beginPath();
+        g.ellipse(3, -88, 24, 17, 0, Math.PI, 0);
+        g.fill();
+        g.fillStyle = '#ffffff';
+        roundRect(g, -22, -92, 50, 8, 4);
+        g.fill();
+        g.beginPath();
+        g.arc(3, -106, 6, 0, Math.PI * 2);
+        g.fill();
+        break;
+    case 'headband': {
+        g.fillStyle = '#ff7a59';
+        g.beginPath();
+        g.ellipse(0, -46, 31.5, 43.5, 0, 0, Math.PI * 2);
+        g.clip();
+        g.fillRect(-33, -89, 66, 6);
+        g.restore();
+        g.save();
+        const wave = Math.sin(t * 0.3) * 3;
+        g.fillStyle = '#ff7a59';
+        g.beginPath();
+        g.moveTo(-24, -88);
+        g.quadraticCurveTo(-36, -92 + wave, -44, -86 + wave);
+        g.lineTo(-40, -82 + wave);
+        g.quadraticCurveTo(-32, -86, -23, -83);
+        g.closePath();
+        g.fill();
+        break;
+    }
+    case 'gradcap':
+        g.fillStyle = '#22262e';
+        roundRect(g, -14, -97, 34, 10, 3);
+        g.fill();
+        poly(g, [[3, -108], [32, -100], [3, -93], [-26, -100]]);
+        g.strokeStyle = '#ffcc33';
+        g.lineWidth = 2;
+        g.beginPath();
+        g.moveTo(3, -100);
+        g.lineTo(-20, -97);
+        g.lineTo(-20, -84);
+        g.stroke();
+        g.fillStyle = '#ffcc33';
+        g.beginPath();
+        g.arc(-20, -83, 3, 0, Math.PI * 2);
+        g.fill();
+        break;
+    case 'party':
+        g.fillStyle = '#a46bf5';
+        poly(g, [[-12, -88], [18, -88], [2, -122]]);
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 3;
+        g.beginPath();
+        g.moveTo(-6, -100);
+        g.lineTo(12, -100);
+        g.moveTo(-1, -111);
+        g.lineTo(7, -111);
+        g.stroke();
+        g.fillStyle = '#ffcc33';
+        g.beginPath();
+        g.arc(2, -123, 4.5, 0, Math.PI * 2);
+        g.fill();
+        break;
+    case 'crown':
+        g.fillStyle = '#f5b919';
+        poly(g, [[-16, -87], [22, -87], [24, -106], [14, -96], [3, -111], [-8, -96], [-18, -106]]);
+        g.fillStyle = '#d6372c';
+        g.beginPath();
+        g.arc(3, -93, 3, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = '#ffffff';
+        g.beginPath();
+        g.arc(-10, -92, 2, 0, Math.PI * 2);
+        g.arc(16, -92, 2, 0, Math.PI * 2);
+        g.fill();
+        break;
+    case 'laurel':
+        g.fillStyle = '#5aa63a';
+        for (const dir of [-1, 1]) {
+            for (let i = 0; i < 5; i++) {
+                const a = Math.PI * (1.5 + dir * (0.12 + i * 0.1));
+                const x = 3 + Math.cos(a) * 27;
+                const y = -78 + Math.sin(a) * 15;
+                g.save();
+                g.translate(x, y);
+                g.rotate(a + Math.PI / 2 + dir * 0.6);
+                g.beginPath();
+                g.ellipse(0, 0, 7, 3.2, 0, 0, Math.PI * 2);
+                g.fill();
+                g.restore();
+            }
+        }
+        break;
+    case 'helmet':
+        g.fillStyle = '#bfe6ff';
+        g.beginPath();
+        g.ellipse(2, -86, 30, 20, 0, Math.PI, 0);
+        g.fill();
+        g.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        g.beginPath();
+        g.ellipse(-8, -96, 9, 4, -0.4, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = '#7cc2ef';
+        g.lineWidth = 3;
+        g.beginPath();
+        g.moveTo(-28, -86);
+        g.lineTo(32, -86);
+        g.stroke();
+        break;
+    }
     g.restore();
 }
 
@@ -485,6 +608,15 @@ function drawScore(g, s, ink = INK.day) {
         g.font = `700 14px ${FONT}`;
         g.fillStyle = ink.label;
         g.fillText(s.labels[side], x, 78);
+        if (s.lives && side === 0) {
+            // Survival: misses left, as ice-blue dots under player 1.
+            for (let i = 0; i < s.lives.max; i++) {
+                g.fillStyle = i < s.lives.left ? '#5ab6ea' : ink.empty;
+                g.beginPath();
+                g.arc(x - (s.lives.max - 1) * 7 + i * 14, 94, 4.5, 0, Math.PI * 2);
+                g.fill();
+            }
+        }
         if (s.sets) {
             for (let i = 0; i < 2; i++) {
                 g.fillStyle = i < s.sets[side] ? SCARF[side] : ink.empty;

@@ -52,7 +52,8 @@
                         <button class="btn btn-primary" type="button" data-mode="cpu" data-i18n="vsCpu">1P vs CPU</button>
                         <button class="btn" id="tour-btn" type="button" data-mode="tour">CPU tour</button>
                         <button class="btn" id="daily-btn" type="button" data-mode="daily">Daily challenge</button>
-                        <button class="btn" type="button" data-mode="2p" data-i18n="twoP">2P on one keyboard</button>
+                        <button class="btn" type="button" data-mode="survival" data-i18n="survival">Survival</button>
+                        <button class="btn" type="button" data-mode="2p" data-i18n="twoP">2 players</button>
                         <button class="btn" type="button" data-mode="practice" data-i18n="practice">Serve practice</button>
                         <button class="btn" type="button" data-mode="tutorial" data-i18n="tutorial">Tutorial</button>
                     </div>
@@ -105,6 +106,10 @@
                                 <button type="button" data-hand="left" data-i18n="leftHand">Left-handed</button>
                             </span>
                         </div>
+                        <div class="opt">
+                            <label class="opt-label" for="hat" data-i18n="hat">Hat</label>
+                            <select class="select" id="hat"></select>
+                        </div>
                         <div class="opt" role="group" aria-labelledby="spd-label">
                             <span class="opt-label" id="spd-label" data-i18n="speed">Speed</span>
                             <span class="seg">
@@ -135,7 +140,12 @@
                             <tbody id="rec-body"></tbody>
                         </table>
                         <ul id="rec-extra"></ul>
-                        <button class="link" id="rec-reset" type="button" data-i18n="recReset">Reset records</button>
+                        <div class="rec-actions">
+                            <button class="link" id="rec-export" type="button" data-i18n="recExport">Export records</button>
+                            <button class="link" id="rec-import" type="button" data-i18n="recImport">Import records</button>
+                            <button class="link" id="rec-reset" type="button" data-i18n="recReset">Reset records</button>
+                        </div>
+                        <input type="file" id="rec-import-file" accept=".json,application/json" hidden>
                     </details>
                     <details class="howto achievements">
                         <summary id="ach-summary">Achievements</summary>
