@@ -63,6 +63,8 @@ export function createAudio() {
         ground: () => { noise({ dur: 0.25, gain: 0.4, filter: 500 }); tone({ freq: 110, to: 50, dur: 0.25, gain: 0.3 }); },
         whistle: () => { tone({ freq: 1900, to: 2100, dur: 0.18, type: 'square', gain: 0.06 }); tone({ freq: 2100, to: 1800, dur: 0.22, type: 'square', gain: 0.06, delay: 0.2 }); },
         win: () => [523, 659, 784, 1047].forEach((f, i) => tone({ freq: f, dur: 0.18, type: 'triangle', gain: 0.22, delay: i * 0.12 })),
+        // Played after the win jingle: a short rising chime.
+        achievement: () => [784, 988, 1319].forEach((f, i) => tone({ freq: f, dur: 0.16, type: 'sine', gain: 0.18, delay: 0.15 + i * 0.09 })),
         select: () => tone({ freq: 660, to: 880, dur: 0.06, type: 'triangle', gain: 0.15 }),
     };
 

@@ -49,6 +49,7 @@
                     <p class="tagline" data-i18n="tagline">Beach volleyball on the ice</p>
                     <div class="modes">
                         <button class="btn btn-primary" type="button" data-mode="cpu" data-i18n="vsCpu">1P vs CPU</button>
+                        <button class="btn" id="tour-btn" type="button" data-mode="tour">CPU tour</button>
                         <button class="btn" type="button" data-mode="2p" data-i18n="twoP">2P on one keyboard</button>
                         <button class="btn" type="button" data-mode="practice" data-i18n="practice">Serve practice</button>
                     </div>
@@ -133,6 +134,10 @@
                         <ul id="rec-extra"></ul>
                         <button class="link" id="rec-reset" type="button" data-i18n="recReset">Reset records</button>
                     </details>
+                    <details class="howto achievements">
+                        <summary id="ach-summary">Achievements</summary>
+                        <ul class="ach-list" id="ach-list"></ul>
+                    </details>
                 </div>
             </section>
 
@@ -151,6 +156,11 @@
                         <button class="btn btn-primary" type="button" data-action="resume" data-i18n="resume">Resume</button>
                         <button class="btn" type="button" data-action="menu" data-i18n="menu">Menu</button>
                     </div>
+                    <div class="row pause-opts" role="group" aria-labelledby="pause-opts-label">
+                        <span class="sr-only" id="pause-opts-label" data-i18n="quickSettings">Quick settings</span>
+                        <button class="btn btn-small" id="pause-sound" type="button" aria-pressed="true">Sound: On</button>
+                        <button class="btn btn-small" id="pause-guide" type="button" aria-pressed="false">Landing guide: Off</button>
+                    </div>
                 </div>
             </section>
 
@@ -165,7 +175,7 @@
                         <button class="btn" id="share" type="button" data-action="share" data-i18n="shareButton">Share</button>
                     </div>
                     <div class="modes">
-                        <button class="btn btn-primary" type="button" data-action="rematch" data-i18n="rematch">Play again</button>
+                        <button class="btn btn-primary" id="rematch" type="button" data-action="rematch">Play again</button>
                         <button class="btn" type="button" data-action="menu" data-i18n="menu">Menu</button>
                     </div>
                 </div>

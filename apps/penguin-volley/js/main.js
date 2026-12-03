@@ -5,7 +5,8 @@ import { createRenderer } from './render.js';
 import { createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { STRINGS, detectLang } from './i18n.js';
-import { loadStats, recordMatch, recordPractice, recordPerfectHits, recordHighlightViewed, recordShare, resetStats, LEVELS } from './stats.js';
+import { loadStats, recordMatch, recordPractice, recordPerfectHits, recordHighlightViewed, recordShare, recordTourComplete, unlockAchievements, resetStats, LEVELS } from './stats.js';
+import { ACHIEVEMENTS, newlyEarned, achievementProgress } from './achievements.js';
 
 const STORE = 'penguin-volley';
 const $ = sel => document.querySelector(sel);
@@ -19,6 +20,9 @@ const SPEED = { normal: 1, slow: 0.78 };
 const HINT_MATCHES = 3; // show the controls reminder in the first matches
 const REPLAY_SNAPSHOTS = 240;     // a snapshot every 2 frames: the last 8 seconds
 const REPLAY_SLOW_SNAPSHOTS = 60; // the last 2 seconds replay at half speed
+const TOUR = ['easy', 'normal', 'hard']; // CPU tour stages, in order
+const RALLY_SHOWN = 5;            // touches before the rally counter appears
+const COMEBACK_POINTS = 4;        // deficit a set win must overcome for Comeback
 
 // ------------------------------------------------------------------ settings
 const oneOf = (value, allowed, fallback) => allowed.includes(value) ? value : fallback;
@@ -40,6 +44,7 @@ function load() {
         theme: oneOf(raw.theme, ['ice', 'sunset', 'night'], 'ice'),
         touchHand: oneOf(raw.touchHand, ['right', 'left'], 'right'),
         matchesStarted: finiteInt(raw.matchesStarted, 0),
+        tourStage: Math.min(TOUR.length - 1, finiteInt(raw.tourStage, 0)),
     };
 }
 const settings = load();
@@ -49,6 +54,8 @@ function save() {
 let lang = detectLang(settings.lang);
 const t = () => STRINGS[lang];
 let stats = loadStats();
+// Achievements that only read records unlock quietly from older records.
+stats = unlockAchievements(stats, newlyEarned(stats));
 
 // ------------------------------------------------------------------ state
 const canvas = $('#court');
@@ -100,9 +107,15 @@ const game = {
     rallyHighlight: 0,
     highlight: null,
     replayState: null,
+    tour: null,       // { stage, done } during a CPU tour match
+    feats: { comeback: false, deuceSet: false },
+    setTrail: 0,      // largest deficit of player 1 in the current set
+    setDeuce: false,  // the current set reached deuce
     lastEvent: 'opened',
     pausedEvent: null,
 };
+
+const matchLevel = () => (game.tour ? TOUR[game.tour.stage] : settings.level);
 
 function resetForRally(server) {
     resetRally(game.world, server);
@@ -111,12 +124,13 @@ function resetForRally(server) {
     game.rallyHighlight = 0;
     const seed = (Math.random() * 1e9) | 0;
     if (game.mode === 'demo') game.ais = [createAI(0, 'normal', seed), createAI(1, 'normal', seed ^ 0x5bd1e995)];
-    else if (game.mode === 'cpu') game.ais = [null, createAI(1, settings.level, seed)];
+    else if (game.mode === 'cpu') game.ais = [null, createAI(1, matchLevel(), seed)];
     else game.ais = [];
 }
 
 function startDemo() {
     game.mode = 'demo';
+    game.tour = null;
     game.world = createWorld((Math.random() * 1e9) | 0, 0);
     resetForRally(0);
     launchServe(game.world, 0, aiServeInput(game.ais[0], game.world));
@@ -141,6 +155,8 @@ function startDemo() {
 
 function startMatch(mode) {
     input.reset();
+    game.tour = mode === 'tour' ? { stage: settings.tourStage, done: false } : null;
+    if (mode === 'tour') mode = 'cpu';
     game.mode = mode;
     returnFocus = null;
     game.world = createWorld((Math.random() * 1e9) | 0, 0);
@@ -172,6 +188,9 @@ function startMatch(mode) {
     game.showHints = settings.matchesStarted < HINT_MATCHES;
     game.whistle = 0;
     game.freeze = 0;
+    game.feats = { comeback: false, deuceSet: false };
+    game.setTrail = 0;
+    game.setDeuce = false;
     settings.matchesStarted++;
     save();
     resetForRally(0);
@@ -206,8 +225,10 @@ function readyPhase(frames, opening = false) {
     const matchPoint = [0, 1].some(side => setPointFor(side) && (game.format === 'single' || game.sets[side] === 1));
     const setPoint = !matchPoint && [0, 1].some(setPointFor);
     const hint = opening && game.showHints ? hintText() : null;
+    if (deuce) game.setDeuce = true;
+    const ready = opening && game.tour ? t().tourStage(game.tour.stage + 1, t()[matchLevel()]) : t().ready;
     game.lastEvent = 'ready';
-    setPhase('ready', frames + (hint ? 50 : 0), deuce ? t().deuce : matchPoint ? t().matchPoint : setPoint ? t().setPoint : t().ready, hint);
+    setPhase('ready', frames + (hint ? 50 : 0), deuce ? t().deuce : matchPoint ? t().matchPoint : setPoint ? t().setPoint : ready, hint);
     announce();
 }
 
@@ -225,7 +246,7 @@ function hintText() {
 }
 
 const labels = () => {
-    if (game.mode === 'cpu') return [t().p1, t().cpu];
+    if (game.mode === 'cpu') return [t().p1, game.tour ? `${t().cpu} · ${t()[matchLevel()]}` : t().cpu];
     if (game.mode === 'practice') return [t().hits, t().attempts];
     return [t().p1, t().p2];
 };
@@ -520,6 +541,8 @@ function startNextSet() {
     game.scores = [0, 0];
     game.server = (game.setNumber - 1) % 2; // alternate each set's opening serve
     game.setWinner = -1;
+    game.setTrail = 0;
+    game.setDeuce = false;
     game.poses = null;
     game.trail = [];
     resetForRally(game.server);
@@ -533,6 +556,7 @@ function onPoint(scorer, reason = 'ground') {
     game.shake = 4;
     game.trail = [];
     game.scores[scorer]++;
+    if (game.mode === 'cpu') game.setTrail = Math.max(game.setTrail, game.scores[1] - game.scores[0]);
     game.server = scorer;
     game.pointReason = reason;
     game.lastEvent = reason === 'touchFault' ? 'touchFault' : 'point';
@@ -543,6 +567,10 @@ function onPoint(scorer, reason = 'ground') {
     if (wonSet(scorer)) {
         game.setHistory.push([...game.scores]);
         game.sets[scorer]++;
+        if (game.mode === 'cpu' && scorer === 0) {
+            if (game.setTrail >= COMEBACK_POINTS) game.feats.comeback = true;
+            if (game.setDeuce) game.feats.deuceSet = true;
+        }
         game.poses = scorer === 0 ? ['win', 'lose'] : ['lose', 'win'];
         if (game.format === 'single' || game.sets[scorer] >= 2) game.winner = scorer;
         else game.setWinner = scorer;
@@ -568,7 +596,7 @@ function onPoint(scorer, reason = 'ground') {
 function finishMatch() {
     const res = recordMatch(stats, {
         mode: game.mode,
-        level: settings.level,
+        level: matchLevel(),
         rules: settings.rules,
         format: game.format,
         won: game.winner === 0,
@@ -585,22 +613,79 @@ function finishMatch() {
         scores: [...game.scores],
         sets: [...game.sets],
         setHistory: game.setHistory.map(x => [...x]),
-        level: settings.level,
+        level: matchLevel(),
+        tour: game.tour ? { ...game.tour } : null,
         longestRally: game.longestRally,
         perfectHits: game.perfectHits,
     });
     const notes = [];
+    if (game.tour) notes.push(advanceTour(game.winner === 0));
     if (res.newBest.includes('rally')) notes.push(t().newRecordRally(stats.longestRally));
     if (res.newBest.includes('streak')) notes.push(t().newRecordStreak(stats.bestStreak));
-    $('#over-record').textContent = notes.join(' · ');
+    notes.push(...unlockEarned({
+        mode: game.mode,
+        won: game.winner === 0,
+        format: game.format,
+        sets: [...game.sets],
+        comeback: game.feats.comeback,
+        deuceSet: game.feats.deuceSet,
+    }));
+    $('#over-record').textContent = notes.join('\n');
     renderRecords();
+    applyTourButton();
+}
+
+/** Save tour progress after a tour match; returns the note for the result screen. */
+function advanceTour(won) {
+    const tour = game.tour;
+    let note;
+    if (won && tour.stage === TOUR.length - 1) {
+        stats = recordTourComplete(stats);
+        tour.done = true;
+        settings.tourStage = 0;
+        note = t().tourComplete;
+    } else if (won) {
+        settings.tourStage = tour.stage + 1;
+        note = t().tourCleared(tour.stage + 1);
+    } else {
+        note = t().tourRetry;
+    }
+    save();
+    return note;
+}
+
+/** Unlock what the records and `match` now earn; returns result-screen notes. */
+function unlockEarned(match = null) {
+    const ids = newlyEarned(stats, match);
+    if (!ids.length) return [];
+    stats = unlockAchievements(stats, ids);
+    const text = t().achUnlocked(ids.map(id => t().ach[id][0]).join(', '));
+    toast(text);
+    audio.play('achievement');
+    if (isTouch()) buzz([30, 40, 30]);
+    return [text];
+}
+
+function rematchLabel() {
+    const s = t();
+    const tour = game.tour;
+    if (!tour) return s.rematch;
+    if (tour.done) return s.tourAgain;
+    return game.winner === 0 ? s.tourNext(s[TOUR[tour.stage + 1]]) : s.tryAgain;
+}
+
+function applyTourButton() {
+    const s = t();
+    $('#tour-btn').textContent = settings.tourStage > 0 ? s.tourProgress(settings.tourStage + 1) : s.tour;
 }
 
 function finishPractice() {
     const res = recordPractice(stats, game.practice.hits);
     stats = res.stats;
     game.result = Object.freeze({ mode: 'practice', hits: game.practice.hits, attempts: game.practice.total });
-    $('#over-record').textContent = res.improved ? t().newPracticeBest(stats.practiceBest) : '';
+    const notes = res.improved ? [t().newPracticeBest(stats.practiceBest)] : [];
+    notes.push(...unlockEarned({ mode: 'practice' }));
+    $('#over-record').textContent = notes.join('\n');
     renderRecords();
 }
 
@@ -656,6 +741,7 @@ function frame(now) {
     const b = viewWorld.ball;
     const displayScores = replayFrame?.scores || (game.mode === 'practice' && game.practice ? [game.practice.hits, game.practice.attempts] : game.scores);
     const displaySets = replayFrame?.sets || game.sets;
+    const showRally = game.phase === 'play' && (game.mode === 'cpu' || game.mode === '2p') && game.rallyTouches >= RALLY_SHOWN;
     let guide = null;
     if (settings.guide && inMatch && game.phase === 'play' && (b.vx || b.vy)) {
         const land = predictLanding(b);
@@ -682,6 +768,8 @@ function frame(now) {
         message: game.phase === 'paused' || game.phase === 'replay' ? null : game.message,
         hint: game.phase === 'ready' ? game.hint : null,
         messageAge: game.messageAge,
+        rallyLabel: showRally ? t().rally(game.rallyTouches) : null,
+        rallyRecord: showRally && stats.longestRally >= RALLY_SHOWN && game.rallyTouches > stats.longestRally,
         poses: replayFrame ? null : game.poses, // the rally, not the final celebration
     });
     requestAnimationFrame(frame);
@@ -756,6 +844,7 @@ function showOverlay(name) {
         $('#over-detail').textContent = game.format === 'bo3' ? game.setHistory.map((x, i) => `${i + 1}: ${x[0]}–${x[1]}`).join(' · ') : '';
         $('#replay').hidden = !game.highlight?.frames.length;
         $('#share').hidden = !game.result;
+        $('#rematch').textContent = rematchLabel();
     }
     if (activeDialog) requestAnimationFrame(() => focusable(activeDialog)[0]?.focus());
 }
@@ -837,15 +926,50 @@ function renderRecords() {
         return tr;
     });
     $('#rec-body').replaceChildren(...rows);
+    renderAchievements();
     $('#rec-extra').replaceChildren(...[
         s.recStreak(stats.bestStreak),
         s.recRally(stats.longestRally),
         s.recSpikes(stats.spikes),
         s.recPractice(stats.practiceBest),
         s.recPerfect(stats.perfectHits),
+        s.recTours(stats.toursCompleted),
     ].map(text => {
         const li = document.createElement('li');
         li.textContent = text;
+        return li;
+    }));
+}
+
+function renderAchievements() {
+    const s = t();
+    const done = ACHIEVEMENTS.filter(a => stats.achievements[a.id]).length;
+    $('#ach-summary').textContent = s.achCount(done, ACHIEVEMENTS.length);
+    $('#ach-list').replaceChildren(...ACHIEVEMENTS.map(a => {
+        const p = achievementProgress(stats, a);
+        const [name, desc] = s.ach[a.id];
+        const li = document.createElement('li');
+        if (p.done) li.className = 'is-done';
+        const mark = document.createElement('span');
+        mark.className = 'ach-mark';
+        mark.setAttribute('aria-hidden', 'true');
+        mark.textContent = p.done ? '✓' : '';
+        const text = document.createElement('span');
+        const title = document.createElement('b');
+        title.textContent = name;
+        const small = document.createElement('small');
+        small.textContent = desc;
+        text.append(title, small);
+        const state = document.createElement('span');
+        state.className = 'ach-state';
+        if (p.done) state.textContent = s.achDone;
+        else if (p.goal > 1) {
+            const hidden = document.createElement('span');
+            hidden.className = 'sr-only';
+            hidden.textContent = `${s.achLocked}, `;
+            state.append(hidden, `${p.value}/${p.goal}`);
+        } else state.textContent = s.achLocked;
+        li.append(mark, text, state);
         return li;
     }));
 }
@@ -862,7 +986,7 @@ function applyText() {
     $('#lang').textContent = s.langSwitch;
     $('#lang').title = s.langTitle;
     $('#lang').setAttribute('aria-label', s.langTitle);
-    for (const [id, key, on] of [['#sound', 'sound', audio.enabled], ['#guide', 'guide', settings.guide], ['#vibration', 'vibration', settings.vibration], ['#replay-toggle', 'replayToggle', settings.replay]]) {
+    for (const [id, key, on] of [['#sound', 'sound', audio.enabled], ['#guide', 'guide', settings.guide], ['#vibration', 'vibration', settings.vibration], ['#replay-toggle', 'replayToggle', settings.replay], ['#pause-sound', 'sound', audio.enabled], ['#pause-guide', 'guide', settings.guide]]) {
         $(id).textContent = toggleLabel(key, on);
         $(id).setAttribute('aria-pressed', String(on));
     }
@@ -886,6 +1010,8 @@ function applyText() {
     const colors = { ice: '#2f86c8', sunset: '#a84f62', night: '#101b42' };
     document.querySelector('meta[name="theme-color"]').content = colors[settings.theme];
     $('#rules-help').textContent = settings.rules === 'competitive' ? s.rulesCompetitiveHelp : s.rulesArcadeHelp;
+    applyTourButton();
+    $('#rematch').textContent = rematchLabel();
     const fs = !!document.fullscreenElement;
     $$('[data-action="fullscreen"]').forEach(b => {
         b.setAttribute('aria-label', fs ? s.exitFullscreen : s.fullscreen);
@@ -913,22 +1039,26 @@ function bindUI() {
     pick('format', 'format');
     pick('theme', 'theme');
     pick('hand', 'touchHand');
-    $('#sound').addEventListener('click', () => {
+    const toggleSound = () => {
         audio.enabled = !audio.enabled;
         settings.sound = audio.enabled;
         save();
         audio.unlock();
         audio.play('select');
         applyText();
-    });
-    $('#guide').addEventListener('click', () => { settings.guide = !settings.guide; save(); applyText(); audio.play('select'); });
+    };
+    const toggleGuide = () => { settings.guide = !settings.guide; save(); applyText(); audio.play('select'); };
+    $('#sound').addEventListener('click', toggleSound);
+    $('#pause-sound').addEventListener('click', toggleSound);
+    $('#guide').addEventListener('click', toggleGuide);
+    $('#pause-guide').addEventListener('click', toggleGuide);
     $('#vibration').addEventListener('click', () => { settings.vibration = !settings.vibration; save(); applyText(); buzz(20); });
     $('#replay-toggle').addEventListener('click', () => { settings.replay = !settings.replay; save(); applyText(); audio.play('select'); });
     $('#lang').addEventListener('click', () => { lang = lang === 'ko' ? 'en' : 'ko'; settings.lang = lang; save(); applyText(); });
     $('#rec-reset').addEventListener('click', () => {
         if (confirm(t().recResetConfirm)) { stats = resetStats(); renderRecords(); }
     });
-    $$('[data-action="rematch"]').forEach(b => b.addEventListener('click', () => startMatch(game.mode === 'demo' ? 'cpu' : game.mode)));
+    $$('[data-action="rematch"]').forEach(b => b.addEventListener('click', () => startMatch(game.tour ? 'tour' : game.mode === 'demo' ? 'cpu' : game.mode)));
     $$('[data-action="menu"]').forEach(b => b.addEventListener('click', toMenu));
     $$('[data-action="resume"]').forEach(b => b.addEventListener('click', resume));
     $('#replay').addEventListener('click', startReplay);
@@ -1090,5 +1220,5 @@ requestAnimationFrame(frame);
 registerWorker();
 
 if (new URLSearchParams(location.search).has('debug')) {
-    window.__penguinVolley = { game, startMatch, settings, get stats() { return stats; } };
+    window.__penguinVolley = { game, startMatch, settings, renderer, get stats() { return stats; } };
 }

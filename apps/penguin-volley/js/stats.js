@@ -1,13 +1,18 @@
 // Versioned local records (this browser only): results against each CPU
-// level and format, win streaks, rally/spike totals, and engagement counts.
+// level and format, win streaks, rally/spike totals, engagement counts,
+// completed CPU tours, and unlocked achievements (id -> YYYY-MM-DD).
 const KEY = 'penguin-volley-stats';
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const LEVELS = ['easy', 'normal', 'hard'];
 
 const nonnegative = value => Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
 const record = value => ({ w: nonnegative(value?.w), l: nonnegative(value?.l) });
 const records = (value = undefined) => Object.fromEntries(LEVELS.map(level => [level, record(value?.[level])]));
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const ACHIEVEMENT_ID = /^[a-zA-Z0-9]{1,24}$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const achievements = value => Object.fromEntries(Object.entries(isObject(value) ? value : {})
+    .filter(([id, day]) => ACHIEVEMENT_ID.test(id) && typeof day === 'string' && DAY.test(day)));
 
 function empty() {
     return {
@@ -27,6 +32,8 @@ function empty() {
         perfectHits: 0,
         highlightsViewed: 0,
         shares: 0,
+        toursCompleted: 0,
+        achievements: {},
     };
 }
 
@@ -49,6 +56,8 @@ function normalizeStats(value) {
         perfectHits: nonnegative(source.perfectHits),
         highlightsViewed: nonnegative(source.highlightsViewed),
         shares: nonnegative(source.shares),
+        toursCompleted: nonnegative(source.toursCompleted),
+        achievements: achievements(source.achievements),
     };
 }
 
@@ -143,6 +152,23 @@ export function recordHighlightViewed(stats) {
 export function recordShare(stats) {
     stats = normalizeMutable(stats);
     stats.shares++;
+    store(stats);
+    return stats;
+}
+
+export function recordTourComplete(stats) {
+    stats = normalizeMutable(stats);
+    stats.toursCompleted++;
+    store(stats);
+    return stats;
+}
+
+/** Mark `ids` unlocked today (local date). Already unlocked ids keep their date. */
+export function unlockAchievements(stats, ids, now = new Date()) {
+    stats = normalizeMutable(stats);
+    if (!ids.length) return stats;
+    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    for (const id of ids) if (ACHIEVEMENT_ID.test(id) && !stats.achievements[id]) stats.achievements[id] = day;
     store(stats);
     return stats;
 }
