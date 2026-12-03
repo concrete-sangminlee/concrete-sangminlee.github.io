@@ -20,6 +20,7 @@ export const ACHIEVEMENTS = [
     { id: 'rally20', goal: 20, value: s => s.longestRally },
     { id: 'perfect10', goal: 10, value: s => s.perfectHits },
     { id: 'practice7', goal: 7, value: s => s.practiceBest },
+    { id: 'spike7', goal: 7, value: s => s.spikePracticeBest },
     { id: 'tour', goal: 1, value: s => s.toursCompleted },
     { id: 'graduate', goal: 1, value: s => s.tutorialsCompleted },
     { id: 'daily1', goal: 1, value: s => s.daily?.wins },

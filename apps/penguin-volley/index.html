@@ -55,6 +55,7 @@
                         <button class="btn" type="button" data-mode="survival" data-i18n="survival">Survival</button>
                         <button class="btn" type="button" data-mode="2p" data-i18n="twoP">2 players</button>
                         <button class="btn" type="button" data-mode="practice" data-i18n="practice">Serve practice</button>
+                        <button class="btn" type="button" data-mode="spike" data-i18n="spikePractice">Spike practice</button>
                         <button class="btn" type="button" data-mode="tutorial" data-i18n="tutorial">Tutorial</button>
                     </div>
                     <details class="setup" id="setup">
@@ -99,6 +100,13 @@
                                 <button type="button" data-theme="night" data-i18n="themeNight">Night</button>
                             </span>
                         </div>
+                        <div class="opt" role="group" aria-labelledby="palette-label">
+                            <span class="opt-label" id="palette-label" data-i18n="palette">Player colors</span>
+                            <span class="seg">
+                                <button type="button" data-palette="standard" data-i18n="paletteStandard">Standard</button>
+                                <button type="button" data-palette="cb" data-i18n="paletteCb">Color-blind safe</button>
+                            </span>
+                        </div>
                         <div class="opt touch-pref" role="group" aria-labelledby="hand-label">
                             <span class="opt-label" id="hand-label" data-i18n="touchHand">Touch layout</span>
                             <span class="seg">
@@ -125,9 +133,18 @@
                                 <button type="button" data-speed="slow" data-i18n="speedSlow">Slow</button>
                             </span>
                         </div>
+                        <div class="opt">
+                            <label class="opt-label" for="volume" data-i18n="volume">Effects volume</label>
+                            <input class="range" id="volume" type="range" min="0" max="100" step="5" value="100">
+                        </div>
+                        <div class="opt">
+                            <label class="opt-label" for="music-volume" data-i18n="musicVolume">Music volume</label>
+                            <input class="range" id="music-volume" type="range" min="0" max="100" step="5" value="50">
+                        </div>
                     </div>
                     <div class="row">
                         <button class="btn btn-small" id="sound" type="button" aria-pressed="true">Sound: On</button>
+                        <button class="btn btn-small" id="music" type="button" aria-pressed="false">Music: Off</button>
                         <button class="btn btn-small" id="guide" type="button" aria-pressed="false">Landing guide: Off</button>
                         <button class="btn btn-small" id="vibration" type="button" aria-pressed="true">Vibration: On</button>
                         <button class="btn btn-small" id="replay-toggle" type="button" aria-pressed="true">Replay: On</button>
@@ -193,6 +210,7 @@
                     <div class="row pause-opts" role="group" aria-labelledby="pause-opts-label">
                         <span class="sr-only" id="pause-opts-label" data-i18n="quickSettings">Quick settings</span>
                         <button class="btn btn-small" id="pause-sound" type="button" aria-pressed="true">Sound: On</button>
+                        <button class="btn btn-small" id="pause-music" type="button" aria-pressed="false">Music: Off</button>
                         <button class="btn btn-small" id="pause-guide" type="button" aria-pressed="false">Landing guide: Off</button>
                     </div>
                 </div>
@@ -208,6 +226,7 @@
                         <button class="btn" id="replay" type="button" data-action="replay" data-i18n="replayButton">Watch replay</button>
                         <button class="btn" id="share" type="button" data-action="share" data-i18n="shareButton">Share</button>
                     </div>
+                    <button class="link save-card" id="save-card" type="button" data-i18n="saveImage">Save image</button>
                     <div class="modes">
                         <button class="btn btn-primary" id="rematch" type="button" data-action="rematch">Play again</button>
                         <button class="btn" type="button" data-action="menu" data-i18n="menu">Menu</button>
