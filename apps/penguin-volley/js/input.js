@@ -1,14 +1,12 @@
 // Keyboard, touch and gamepad input.
-// Keyboard: player 1 WASD + Space, player 2 arrow keys + Enter.
+// Keyboard: player 1 WASD + Space, player 2 arrow keys + Enter by default;
+// setBindings() changes them (keys.js).
 // Gamepads (standard mapping): first pad player 1, second pad player 2.
 //   stick or d-pad: move · A or d-pad up: jump · B / X: hit · Start: pause
 // Against the CPU, every keyboard key set, the touch buttons and any pad control player 1.
 
-const KEYS = [
-    { KeyA: 'left', KeyD: 'right', KeyW: 'up', KeyS: 'down', Space: 'hit' },
-    { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Enter: 'hit', NumpadEnter: 'hit' },
-];
-const GAME_KEYS = new Set(KEYS.flatMap(k => Object.keys(k)));
+import { DEFAULT_BINDINGS, codeMap } from './keys.js';
+
 const blank = () => ({ left: false, right: false, up: false, down: false, hit: false });
 const STICK = 0.45;
 
@@ -25,8 +23,9 @@ function padState(pad) {
     };
 }
 
-export function createInput({ isActive, onPadChange }) {
+export function createInput({ isActive, onPadChange, bindings = DEFAULT_BINDINGS }) {
     const keys = [blank(), blank()];
+    let map = codeMap(bindings);
     const touch = blank();
     const touchButtons = new Map();
     let lastStart = false;
@@ -58,12 +57,11 @@ export function createInput({ isActive, onPadChange }) {
     }
 
     function setKey(code, down) {
-        KEYS.forEach((map, i) => {
-            if (map[code]) keys[i][map[code]] = down;
-        });
+        const slot = map.get(code);
+        if (slot) keys[slot[0]][slot[1]] = down;
     }
     addEventListener('keydown', e => {
-        if (!GAME_KEYS.has(e.code)) return;
+        if (!map.has(e.code)) return;
         // While playing, Space and Enter belong to the game, also when a HUD
         // button (pause, skip) still has focus from a click; only dialogs keep
         // their usual keyboard behaviour.
@@ -183,6 +181,10 @@ export function createInput({ isActive, onPadChange }) {
         reset,
         startPressed,
         rumble,
+        setBindings(next) {
+            map = codeMap(next);
+            keys.forEach(clear); // a key held while rebinding must not stay pressed
+        },
         get touchUsed() { return touchUsed; },
         get padCount() { return pads().length; },
     };

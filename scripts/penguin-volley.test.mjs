@@ -10,6 +10,7 @@ const read = rel => fs.readFileSync(new URL(rel, DIR), 'utf8');
 const physics = await import(new URL('js/physics.js', DIR));
 const { createAI, aiInput, aiServeInput, aiConfigAt, AI_LEVELS } = await import(new URL('js/ai.js', DIR));
 const { HATS, hatUnlocked, hatsFor } = await import(new URL('js/hats.js', DIR));
+const keys = await import(new URL('js/keys.js', DIR));
 const { STRINGS } = await import(new URL('js/i18n.js', DIR));
 const statsMod = await import(new URL('js/stats.js', DIR));
 const { ACHIEVEMENTS, newlyEarned } = await import(new URL('js/achievements.js', DIR));
@@ -218,12 +219,13 @@ test('tutorial lessons fail for the wrong move', () => {
 });
 
 // ------------------------------------------------------------------ records
-test('older saved records carry over to schema v5', () => {
+test('older saved records carry over to schema v6', () => {
     const v2 = { version: 2, cpu: { hard: { w: 3, l: 1 } }, bo3: { arcade: { easy: { w: 1, l: 0 } } }, longestRally: 12, shares: 'x', achievements: { firstWin: '2026-01-02', 'bad id!': '2026-01-02', sweep: 'yesterday' } };
     globalThis.localStorage = { getItem: () => JSON.stringify(v2), setItem() {} };
     try {
         const s = statsMod.loadStats();
-        assert.equal(s.version, 5);
+        assert.equal(s.version, 6);
+        assert.deepEqual(s.history, []);
         assert.deepEqual([s.survivalBest, s.survivalRuns], [0, 0]);
         assert.deepEqual(s.cpu.hard, { w: 3, l: 1 });
         assert.deepEqual(s.bo3.arcade.easy, { w: 1, l: 0 });
@@ -398,4 +400,74 @@ test('hats unlock with achievements', () => {
     s.achievements = { beatHard: '2026-10-06' };
     assert.ok(hatUnlocked(s, 'crown') && !hatUnlocked(s, 'beanie') && !hatUnlocked(s, 'nope'));
     assert.deepEqual(hatsFor(['firstWin', 'sweep', 'tour']), ['beanie', 'laurel']);
+});
+
+// ------------------------------------------------------------------ v8
+test('key bindings: defaults, cleaning, swapping and reserved keys', () => {
+    const { DEFAULT_BINDINGS: D, normalizeBindings, bindKey, codeMap, bindable } = keys;
+    assert.deepEqual(normalizeBindings(null), D);
+    assert.deepEqual(normalizeBindings([{ hit: 'KeyJ' }, {}]).map(p => p.hit), ['KeyJ', 'Enter']);
+    // Invalid, reserved or repeated keys fall back.
+    assert.deepEqual(normalizeBindings([{ hit: 'Escape', left: '<b>' }]), D);
+    assert.deepEqual(normalizeBindings([{ hit: 'KeyD' }]), D, 'KeyD is already player 1 right');
+    for (const code of ['Escape', 'Tab', 'KeyP', 'F5', 'MetaLeft', '', 'Key A']) assert.ok(!bindable(code), code);
+    let b = bindKey(D, 0, 'hit', 'KeyJ');
+    assert.equal(b[0].hit, 'KeyJ');
+    assert.equal(D[0].hit, 'Space', 'defaults are not changed');
+    // Taking a key that player 2 uses swaps the two.
+    b = bindKey(b, 0, 'hit', 'Enter');
+    assert.deepEqual([b[0].hit, b[1].hit], ['Enter', 'KeyJ']);
+    b = bindKey(D, 1, 'hit', 'NumpadEnter');
+    assert.equal(b[1].hit, 'Enter', 'keypad Enter is Enter');
+    assert.equal(bindKey(D, 0, 'hit', 'Escape'), null);
+    assert.equal(bindKey(D, 2, 'hit', 'KeyJ'), null);
+    const all = b.flatMap(p => keys.ACTIONS.map(a => p[a]));
+    assert.equal(new Set(all).size, all.length);
+    const map = codeMap(D);
+    assert.deepEqual(map.get('Space'), [0, 'hit']);
+    assert.deepEqual(map.get('NumpadEnter'), [1, 'hit']);
+    assert.equal(map.get('KeyQ'), undefined);
+});
+
+test('key labels follow the keyboard layout', () => {
+    const { keyLabel, bindingLabels, fillKeys, DEFAULT_BINDINGS: D } = keys;
+    assert.equal(keyLabel('KeyA'), 'A');
+    assert.equal(keyLabel('KeyA', new Map([['KeyA', 'q']])), 'Q', 'AZERTY');
+    assert.equal(keyLabel('ArrowUp', new Map([['ArrowUp', 'x']])), '↑');
+    assert.equal(keyLabel('Digit7'), '7');
+    assert.equal(keyLabel('Numpad4'), 'Num 4');
+    assert.equal(keyLabel('ShiftLeft'), 'Left Shift');
+    const labels = bindingLabels(D);
+    assert.equal(fillKeys('{left1} / {right1} · {hit2} {x1} {hit3}', labels), 'A / D · Enter {x1} {hit3}');
+});
+
+test('every key placeholder in the help text is filled', () => {
+    const labels = keys.bindingLabels(keys.DEFAULT_BINDINGS);
+    const walk = (v, path) => {
+        if (typeof v === 'string') {
+            const out = keys.fillKeys(v, labels);
+            assert.ok(!/[{}]/.test(out), `${path}: ${out}`);
+        } else if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${path}[${i}]`));
+        else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, `${path}.${k}`);
+    };
+    for (const lang of ['en', 'ko']) walk(STRINGS[lang], lang);
+    const filled = keys.fillKeys(STRINGS.en.hintCpuKeys, keys.bindingLabels(keys.bindKey(keys.DEFAULT_BINDINGS, 0, 'hit', 'KeyJ')));
+    assert.ok(filled.includes('J hits') && !filled.includes('Space'), filled);
+    assert.equal(keys.fillKeys(STRINGS.en.howToBody[0][1], labels), 'A / D move · W jump · Space hit');
+});
+
+test('recent matches keep the newest 20 valid entries', () => {
+    let s = statsMod.resetStats();
+    for (let i = 0; i < 25; i++) s = statsMod.recordHistory(s, { date: '2026-12-01', mode: 'cpu', level: 'hard', rules: 'arcade', format: 'single', won: i % 2 === 0, score: [15, i] });
+    assert.equal(s.history.length, statsMod.HISTORY_MAX);
+    assert.deepEqual(s.history[0].score, [15, 24]);
+    s = statsMod.recordHistory(s, { date: 'today', mode: 'cpu', score: [1, 2] });
+    s = statsMod.recordHistory(s, { date: '2026-12-01', mode: 'online', score: [1, 2] });
+    s = statsMod.recordHistory(s, { date: '2026-12-01', mode: 'cpu', score: [1] });
+    assert.deepEqual(s.history[0].score, [15, 24], 'invalid entries are ignored');
+    s = statsMod.recordHistory(s, { date: '2026-12-02', mode: 'survival', lv: 9, won: false, score: [8, 3] });
+    s = statsMod.recordHistory(s, { date: '2026-12-02', mode: 'cpu', level: 'normal', format: 'bo3', won: true, score: [15, 3], sets: [2, 1] });
+    assert.deepEqual([s.history[0].sets, s.history[1].lv, s.history[1].level], [[2, 1], 9, null]);
+    const back = statsMod.parseImport(statsMod.exportStats(s));
+    assert.deepEqual(back.history, s.history, 'history is exported');
 });

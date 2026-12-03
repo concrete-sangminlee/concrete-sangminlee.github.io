@@ -6,7 +6,9 @@
 import { previousDay } from './daily.js';
 
 const KEY = 'penguin-volley-stats';
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
+export const HISTORY_MAX = 20;
+const HISTORY_MODES = ['cpu', 'tour', 'daily', 'survival', '2p', 'practice'];
 export const EXPORT_FORMAT = 'penguin-volley-records';
 const IMPORT_MAX_CHARS = 200000;
 const LEVELS = ['easy', 'normal', 'hard'];
@@ -43,6 +45,7 @@ function empty() {
         daily: emptyDaily(),
         survivalBest: 0,
         survivalRuns: 0,
+        history: [],
         achievements: {},
     };
 }
@@ -50,6 +53,26 @@ function empty() {
 function emptyDaily() {
     return { wins: 0, streak: 0, bestStreak: 0, lastWin: null, lastPlayed: null };
 }
+
+/** One finished match for the recent list, or null when it is not valid. */
+function historyEntry(value) {
+    if (!isObject(value) || !HISTORY_MODES.includes(value.mode) || !DAY.test(String(value.date))) return null;
+    const pair = v => (Array.isArray(v) && v.length === 2 ? [nonnegative(v[0]), nonnegative(v[1])] : null);
+    const score = pair(value.score);
+    if (!score) return null;
+    return {
+        date: value.date,
+        mode: value.mode,
+        level: LEVELS.includes(value.level) ? value.level : null,
+        lv: value.lv == null ? null : Math.min(999, nonnegative(value.lv)) || null,
+        rules: ['arcade', 'competitive'].includes(value.rules) ? value.rules : null,
+        format: value.format === 'bo3' ? 'bo3' : 'single',
+        won: value.won === true,
+        score,
+        sets: value.format === 'bo3' ? pair(value.sets) : null,
+    };
+}
+const normalizeHistory = value => (Array.isArray(value) ? value.slice(0, HISTORY_MAX).map(historyEntry).filter(Boolean) : []);
 
 const dayOrNull = value => (typeof value === 'string' && DAY.test(value) ? value : null);
 function normalizeDaily(value) {
@@ -87,6 +110,7 @@ function normalizeStats(value) {
         daily: normalizeDaily(source.daily),
         survivalBest: nonnegative(source.survivalBest),
         survivalRuns: nonnegative(source.survivalRuns),
+        history: normalizeHistory(source.history),
         achievements: achievements(source.achievements),
     };
 }
@@ -226,6 +250,15 @@ export function replaceStats(stats) {
     const normalized = normalizeStats(stats);
     store(normalized);
     return normalized;
+}
+
+/** Add a finished match to the front of the recent list (newest first). */
+export function recordHistory(stats, entry) {
+    stats = normalizeMutable(stats);
+    const item = historyEntry(entry);
+    if (item) stats.history = [item, ...stats.history].slice(0, HISTORY_MAX);
+    store(stats);
+    return stats;
 }
 
 export function recordTutorialComplete(stats) {

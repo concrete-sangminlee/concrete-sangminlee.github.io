@@ -11,6 +11,7 @@
     --shell-2: #12355a;
     --shell-3: #0b2440;
     --touch-h: 0px;
+    --touch-scale: 1;
 }
 :root[data-arena="sunset"] { --shell-1: #df7468; --shell-2: #783f67; --shell-3: #2b234a; }
 :root[data-arena="night"] { --shell-1: #263a73; --shell-2: #101b42; --shell-3: #070f29; }
@@ -154,6 +155,33 @@ h2 { font-size: 1.5rem; font-weight: 850; }
     cursor: pointer;
 }
 .rec-actions { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.rec-sub { margin: 10px 0 4px; font-size: 0.88rem; font-weight: 800; color: var(--ink); }
+.recent { margin: 0; padding: 0; list-style: none; font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+.recent li { padding: 2px 0; border-bottom: 1px solid #e3eef7; }
+.recent li.is-empty { border: 0; }
+.recent .won { color: #1d6b2e; font-weight: 750; }
+.recent .lost { color: #8a2a22; font-weight: 750; }
+.keymap table { width: 100%; margin-top: 4px; border-collapse: collapse; }
+.keymap th, .keymap td { padding: 3px 4px; text-align: center; }
+.keymap tbody th { text-align: left; font-weight: 650; color: var(--ink-2); }
+.keymap-help { margin: 4px 0 0; font-size: 0.78rem; }
+.keycap {
+    min-width: 72px;
+    min-height: 32px;
+    padding: 0 10px;
+    border: 1.5px solid var(--ink);
+    border-bottom-width: 3px;
+    border-radius: 8px;
+    background: #fff;
+    color: var(--ink);
+    font: 750 0.84rem var(--font);
+    cursor: pointer;
+}
+.keycap:hover { background: var(--ice); }
+.keycap.is-capturing { border-color: #075bb5; background: #fff6d6; }
+.keycap:focus-visible { outline: 3px solid #075bb5; outline-offset: 2px; }
+html[data-touch-size="s"] { --touch-scale: 0.84; }
+html[data-touch-size="l"] { --touch-scale: 1.2; }
 .match-stats { margin: 10px 0 0; font-size: 0.86rem; color: var(--ink-2); }
 .match-stats summary { min-height: 30px; line-height: 30px; cursor: pointer; font-weight: 750; color: var(--ink); }
 .match-stats table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
@@ -261,8 +289,8 @@ html.is-rotated .playfield {
     .touch.is-left-handed .pad:last-child { flex-direction: row-reverse; }
     .pad { display: flex; align-items: flex-end; gap: 10px; pointer-events: auto; }
     .touch button {
-        width: clamp(64px, 11vmax, 84px);
-        height: clamp(64px, 11vmax, 84px);
+        width: calc(clamp(64px, 11vmax, 84px) * var(--touch-scale));
+        height: calc(clamp(64px, 11vmax, 84px) * var(--touch-scale));
         display: grid;
         place-items: center;
         border: 0;
@@ -272,8 +300,8 @@ html.is-rotated .playfield {
         touch-action: none;
         -webkit-touch-callout: none;
     }
-    .touch button[data-key="up"] { width: clamp(76px, 13vmax, 100px); height: clamp(76px, 13vmax, 100px); background: rgba(255, 204, 51, 0.85); }
-    .touch button.hit { width: clamp(52px, 9vmax, 68px); height: clamp(52px, 9vmax, 68px); margin-bottom: 30px; }
+    .touch button[data-key="up"] { width: calc(clamp(76px, 13vmax, 100px) * var(--touch-scale)); height: calc(clamp(76px, 13vmax, 100px) * var(--touch-scale)); background: rgba(255, 204, 51, 0.85); }
+    .touch button.hit { width: calc(clamp(52px, 9vmax, 68px) * var(--touch-scale)); height: calc(clamp(52px, 9vmax, 68px) * var(--touch-scale)); margin-bottom: calc(30px * var(--touch-scale)); }
     .touch button.is-down { transform: scale(0.92); background: #fff; }
     .touch svg { width: 40%; height: 40%; fill: none; stroke: var(--ink); stroke-width: 3.2; stroke-linecap: round; stroke-linejoin: round; }
 }
