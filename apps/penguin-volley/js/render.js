@@ -58,6 +58,7 @@ export function createRenderer(canvas) {
             drawScore(ctx, s, ink);
             if (s.maxTouches) drawTouches(ctx, s.world.ball, s.maxTouches, !!s.sets, ink);
         }
+        if (s.rallyLabel) drawRally(ctx, s.rallyLabel, s.rallyRecord);
         if (s.message) drawMessage(ctx, s.message, s.messageAge, s.hint);
         if (s.flash > 0) {
             ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -526,6 +527,21 @@ function drawMessage(g, text, age = 30, hint = null) {
         g.fillStyle = '#ffffff';
         lines.forEach((l, i) => g.fillText(l, 0, 42 + 20 + i * 26));
     }
+    g.restore();
+}
+
+/** Rally counter pill at the top centre; gold while it beats the saved record. */
+function drawRally(g, text, record) {
+    g.save();
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = `800 17px ${FONT}`;
+    const w = g.measureText(text).width + 24;
+    g.fillStyle = record ? 'rgba(255, 204, 51, 0.95)' : 'rgba(255, 255, 255, 0.85)';
+    roundRect(g, W / 2 - w / 2, 18, w, 28, 14);
+    g.fill();
+    g.fillStyle = '#1f2a3c';
+    g.fillText(text, W / 2, 33);
     g.restore();
 }
 

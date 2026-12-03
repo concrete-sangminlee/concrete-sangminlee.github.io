@@ -129,12 +129,21 @@ h2 { font-size: 1.5rem; font-weight: 850; }
 .records th:first-child { text-align: left; }
 .records ul { list-style: none; padding: 0; }
 .link { min-height: 32px; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--ink-2); font: 600 0.82rem var(--font); text-decoration: underline; cursor: pointer; }
-.record { margin: -6px 0 12px; color: #744700; font-weight: 800; }
+.record { margin: -6px 0 12px; color: #744700; font-weight: 800; white-space: pre-line; line-height: 1.35; }
 .set-detail { min-height: 1.2em; margin: -8px 0 12px; color: var(--ink-2); font-size: 0.88rem; font-weight: 700; }
 .result-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 10px; }
 .result-actions .btn { min-height: 36px; padding: 0 10px; font-size: 0.84rem; white-space: nowrap; }
 .result-actions:has(> [hidden]) > .btn { grid-column: 1 / -1; } /* one action: full width */
 .record:empty, .set-detail:empty { display: none; }
+.pause-opts { margin-top: 12px; }
+.ach-list { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
+.ach-list li { display: grid; grid-template-columns: 22px 1fr auto; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 10px; background: #f1f5f9; line-height: 1.3; }
+.ach-list li.is-done { background: #fff6d6; }
+.ach-mark { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: #d5dee8; color: var(--ink); font-size: 0.75rem; font-weight: 900; }
+.is-done .ach-mark { background: var(--sun); }
+.ach-list small { display: block; color: var(--ink-2); font-size: 0.78rem; }
+.ach-state { color: var(--ink-2); font-size: 0.78rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+.is-done .ach-state { color: #744700; }
 #install-help-text { margin: 10px 0 16px; line-height: 1.55; color: var(--ink-2); }
 
 /* ---------------------------------------------------------------- HUD */
@@ -264,7 +273,7 @@ html.is-rotated .playfield {
     h1 { font-size: 1.45rem; }
     .tagline { margin: 1px 0 7px; font-size: 0.8rem; }
     .modes { grid-template-columns: 1fr 1fr; gap: 6px; }
-    .modes > :nth-child(3) { grid-column: 1 / -1; }
+    .modes > :nth-child(3):last-child { grid-column: 1 / -1; }
     .btn { min-height: 38px; font-size: 0.88rem; }
     .setup, .howto { margin-top: 5px; }
     .setup > summary, .howto summary { min-height: 28px; line-height: 28px; }
