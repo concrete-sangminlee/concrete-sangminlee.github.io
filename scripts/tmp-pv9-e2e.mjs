@@ -1266,8 +1266,8 @@ await section('spike practice', async () => {
     await page.keyboard.press('Escape');
     await page.click('#pause [data-action="menu"]');
     await page.click('[data-mode="practice"]');
-    g = await page.evaluate(() => ({ drill: window.__penguinVolley.game.practice.drill, hint: window.__penguinVolley.game.hint }));
-    check('serve practice is unchanged', g.drill === 'serve' && g.hint === 'Choose short or deep with direction, then press Hit to serve.', g);
+    g = await page.evaluate(() => ({ drill: window.__penguinVolley.game.practice.drill, target: window.__penguinVolley.game.target, ball: Math.round(window.__penguinVolley.game.world.ball.x) }));
+    check('serve practice is unchanged', g.drill === 'serve' && [480, 600, 720].includes(g.target.x) && g.target.width === 82 && g.ball !== 285, g);
     await page.keyboard.press('Escape');
     await page.click('#pause [data-action="menu"]');
     await page.evaluate(() => document.querySelectorAll('details').forEach(x => { x.open = true; }));
