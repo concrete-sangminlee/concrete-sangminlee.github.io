@@ -1,12 +1,13 @@
 // Penguin Volley: game flow, menus and the main loop.
 import { createWorld, stepWorld, resetRally, placeServe, launchServe, predictLanding, NO_INPUT, GROUND } from './physics.js';
 import { createAI, aiInput, aiServeInput, aiConfigAt } from './ai.js';
-import { createRenderer } from './render.js';
+import { createRenderer, drawResultCard } from './render.js';
 import { createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { STRINGS, detectLang } from './i18n.js';
 import { loadStats, recordMatch, recordPractice, recordPerfectHits, recordHighlightViewed, recordShare, recordTourComplete, recordTutorialComplete, recordDaily, currentDailyStreak, recordSurvival, recordHistory, exportStats, parseImport, replaceStats, unlockAchievements, resetStats, LEVELS } from './stats.js';
 import { HATS, HAT_IDS, hatUnlocked, hatsFor, hatOf } from './hats.js';
+import { DRILL_ATTEMPTS, drillTarget, setupSpikeToss, judgeDrill } from './drills.js';
 import { ACTIONS, normalizeBindings, bindKey, bindingLabels, fillKeys, keyLabel } from './keys.js';
 import { LESSONS, startLesson, stepLesson, lessonTarget } from './tutorial.js';
 import { createMatchStats, startRallyStats, countEvent, countPoint, MATCH_STAT_ROWS } from './matchstats.js';
@@ -33,6 +34,7 @@ const IMPORT_MAX_BYTES = 200000;  // records files are a few kilobytes
 
 // ------------------------------------------------------------------ settings
 const oneOf = (value, allowed, fallback) => allowed.includes(value) ? value : fallback;
+const percent = (value, fallback) => (Number.isFinite(Number(value)) ? Math.max(0, Math.min(100, Math.round(Number(value)))) : fallback);
 const finiteInt = (value, fallback) => Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : fallback;
 function load() {
     let raw = {};
@@ -55,6 +57,10 @@ function load() {
         hat: oneOf(raw.hat, HAT_IDS, 'none'),
         keys: normalizeBindings(raw.keys),
         touchSize: oneOf(raw.touchSize, ['s', 'm', 'l'], 'm'),
+        music: typeof raw.music === 'boolean' ? raw.music : false,
+        volume: percent(raw.volume, 100),
+        musicVolume: percent(raw.musicVolume, 50),
+        palette: oneOf(raw.palette, ['standard', 'cb'], 'standard'),
     };
 }
 const settings = load();
@@ -73,6 +79,9 @@ const canvas = $('#court');
 const renderer = createRenderer(canvas);
 const audio = createAudio();
 audio.enabled = settings.sound;
+audio.volume = settings.volume / 100;
+audio.musicVolume = settings.musicVolume / 100;
+audio.music = settings.music;
 const input = createInput({
     bindings: settings.keys,
     isActive: () => game.phase === 'play' || game.phase === 'ready' || LESSON_PHASES.has(game.phase),
@@ -146,6 +155,7 @@ const scoredMode = () => game.mode === 'cpu' || game.mode === '2p';
 function resetForRally(server) {
     resetRally(game.world, server);
     placeServe(game.world, server);
+    if (game.practice?.drill === 'spike') setupSpikeToss(game.world);
     game.rallyReplay = [];
     game.rallyHighlight = 0;
     startRallyStats(game.matchStats, server);
@@ -191,6 +201,8 @@ function startMatch(mode) {
     game.survival = mode === 'survival' ? { lives: SURVIVAL_LIVES } : null;
     game.tutorial = mode === 'tutorial' ? { passed: [], skipped: 0 } : null;
     game.lesson = null;
+    const drill = mode === 'spike' ? 'spike' : mode === 'practice' ? 'serve' : null;
+    if (mode === 'spike') mode = 'practice';
     if (mode === 'tour' || mode === 'daily' || mode === 'survival') mode = 'cpu';
     game.mode = mode;
     returnFocus = null;
@@ -206,7 +218,7 @@ function startMatch(mode) {
     game.longestRally = 0;
     game.spikes = 0;
     game.pointReason = null;
-    game.practice = mode === 'practice' ? { attempts: 0, hits: 0, total: 10 } : null;
+    game.practice = drill ? { attempts: 0, hits: 0, total: DRILL_ATTEMPTS, drill, lastTouch: null } : null;
     game.target = null;
     game.sets = [0, 0];
     game.setHistory = [];
@@ -287,7 +299,7 @@ function readyPhase(frames, opening = false) {
 /** Controls reminder for the devices in use. */
 function hintText() {
     const s = t();
-    if (game.mode === 'practice') return s.hintServe;
+    if (game.mode === 'practice') return game.practice?.drill === 'spike' ? s.hintSpike(lessonKeys()) : s.hintServe;
     if (game.mode === '2p') {
         if (input.padCount >= 2) return [`${s.p1}: ${s.hintPad}`, `${s.p2}: ${s.hintPad}`];
         return [keyText(s.hintKeys1), keyText(s.hintKeys2)];
@@ -315,11 +327,7 @@ function dailyBrief() {
     return s.dailyBrief(s[d.level], s[d.rules], d.start[0], d.start[1], d.points);
 }
 
-function nextTarget() {
-    const centers = [480, 600, 720];
-    const n = (game.practice?.attempts || 0) % centers.length;
-    return { x: centers[(n + ((Math.random() * centers.length) | 0)) % centers.length], side: 1, width: 82 };
-}
+const nextTarget = () => drillTarget(game.practice?.drill || 'serve', game.practice?.attempts || 0);
 
 // ------------------------------------------------------------------ simulation
 function inputs() {
@@ -351,14 +359,20 @@ function step() {
     }
     case 'ready':
         // Everyone waits for the referee; then the server chooses a serve.
-        if (--game.timer <= 0) beginServe();
+        if (--game.timer <= 0) (game.practice?.drill === 'spike' ? beginToss() : beginServe());
         break;
     case 'serve':
         stepServe();
         break;
     case 'play': {
-        const controls = game.mode === 'practice' ? [NO_INPUT, NO_INPUT] : inputs();
-        const res = stepWorld(game.world, controls, { maxTouches: maxTouches(), allowContacts: game.mode !== 'practice' });
+        const spikeDrill = game.practice?.drill === 'spike';
+        const controls = game.mode !== 'practice' ? inputs() : [spikeDrill ? input.read(true)[0] : NO_INPUT, NO_INPUT];
+        // Serve practice: nobody touches the ball. Spike practice: only player 1.
+        const allowContacts = game.mode !== 'practice' ? true : spikeDrill ? [true, false] : false;
+        const res = stepWorld(game.world, controls, { maxTouches: maxTouches(), allowContacts });
+        if (spikeDrill) {
+            for (const e of res.events) if (e.side === 0 && (e.type === 'hit' || e.type === 'powerHit' || e.type === 'spike')) game.practice.lastTouch = e.type;
+        }
         res.events.forEach(onEvent);
         if (scoredMode()) res.events.forEach(e => countEvent(game.matchStats, e, game.world));
         updateTrail();
@@ -470,16 +484,28 @@ function stepServe() {
     game.timer--;
 }
 
+/** Spike practice: the ball goes up by the net as soon as the referee is ready. */
+function beginToss() {
+    input.reset();
+    setupSpikeToss(game.world);
+    game.practice.lastTouch = null;
+    game.trail = [];
+    game.lastEvent = 'served';
+    setPhase('play');
+    audio.play('jump');
+    announce();
+}
+
 function onPracticeLanding() {
     const p = game.practice;
     const x = game.world.ball.x;
-    const hit = Math.abs(x - game.target.x) <= game.target.width / 2;
+    const { hit, note } = judgeDrill(p.drill, game.target, x, p.lastTouch);
     p.attempts++;
     if (hit) p.hits++;
     game.scores = [p.hits, p.attempts];
     game.lastEvent = hit ? 'targetHit' : 'targetMiss';
     game.winner = p.attempts >= p.total ? 0 : -1;
-    setPhase('point', hit ? 65 : 55, hit ? t().targetHit : t().targetMiss);
+    setPhase('point', hit ? 65 : 55, hit ? t().targetHit : note === 'notSpike' ? t().notSpike : t().targetMiss);
     announce();
 }
 
@@ -912,11 +938,12 @@ function applyTourButton() {
 }
 
 function finishPractice() {
-    const res = recordPractice(stats, game.practice.hits);
+    const { drill } = game.practice;
+    const res = recordPractice(stats, game.practice.hits, drill);
     stats = res.stats;
-    game.result = Object.freeze({ mode: 'practice', hits: game.practice.hits, attempts: game.practice.total });
-    stats = recordHistory(stats, { date: dayId(), mode: 'practice', score: [game.practice.hits, game.practice.total] });
-    const notes = res.improved ? [t().newPracticeBest(stats.practiceBest)] : [];
+    game.result = Object.freeze({ mode: 'practice', drill, hits: game.practice.hits, attempts: game.practice.total });
+    stats = recordHistory(stats, { date: dayId(), mode: drill === 'spike' ? 'spike' : 'practice', score: [game.practice.hits, game.practice.total] });
+    const notes = !res.improved ? [] : drill === 'spike' ? [t().newSpikeBest(stats.spikePracticeBest)] : [t().newPracticeBest(stats.practiceBest)];
     notes.push(...unlockEarned({ mode: 'practice' }));
     $('#over-record').textContent = notes.join('\n');
     renderRecords();
@@ -1100,6 +1127,8 @@ function showOverlay(name) {
         renderMatchStats();
         $('#replay').hidden = !game.highlight?.frames.length;
         $('#share').hidden = !game.result;
+        $('#save-card').hidden = !game.result;
+        prepareCard();
         $('#rematch').textContent = rematchLabel();
     }
     // Focus after layout. The dialog may already be closed by then (a quick
@@ -1194,6 +1223,7 @@ function renderRecords() {
         s.recRally(stats.longestRally),
         s.recSpikes(stats.spikes),
         s.recPractice(stats.practiceBest),
+        s.recSpikePractice(stats.spikePracticeBest),
         s.recPerfect(stats.perfectHits),
         s.recTours(stats.toursCompleted),
         s.recDaily(stats.daily.wins, currentDailyStreak(stats, dayId()), stats.daily.bestStreak),
@@ -1206,7 +1236,7 @@ function renderRecords() {
 }
 
 /** The menu mode that starts a match like the current one. */
-const currentModeKey = () => (game.tour ? 'tour' : game.daily ? 'daily' : game.survival ? 'survival' : game.mode);
+const currentModeKey = () => (game.practice?.drill === 'spike' ? 'spike' : game.tour ? 'tour' : game.daily ? 'daily' : game.survival ? 'survival' : game.mode);
 
 function renderRecent() {
     const s = t();
@@ -1216,7 +1246,7 @@ function renderRecent() {
         li.append(`${h.date.slice(5).replace('-', '/')} · ${mode} · `);
         const res = document.createElement('span');
         const score = h.format === 'bo3' && h.sets ? `${h.sets[0]}–${h.sets[1]}` : `${h.score[0]}–${h.score[1]}`;
-        if (h.mode === 'practice') res.textContent = s.histPractice(h.score[0]);
+        if (h.mode === 'practice' || h.mode === 'spike') res.textContent = s.histPractice(h.score[0]);
         else if (h.mode === 'survival') res.textContent = s.histSurvival(h.score[0], h.lv);
         else if (h.mode === '2p') res.textContent = `${h.won ? s.histP1 : s.histP2} ${score}`;
         else {
@@ -1395,7 +1425,7 @@ function applyText() {
     $('#lang').textContent = s.langSwitch;
     $('#lang').title = s.langTitle;
     $('#lang').setAttribute('aria-label', s.langTitle);
-    for (const [id, key, on] of [['#sound', 'sound', audio.enabled], ['#guide', 'guide', settings.guide], ['#vibration', 'vibration', settings.vibration], ['#replay-toggle', 'replayToggle', settings.replay], ['#pause-sound', 'sound', audio.enabled], ['#pause-guide', 'guide', settings.guide]]) {
+    for (const [id, key, on] of [['#sound', 'sound', audio.enabled], ['#guide', 'guide', settings.guide], ['#vibration', 'vibration', settings.vibration], ['#replay-toggle', 'replayToggle', settings.replay], ['#pause-sound', 'sound', audio.enabled], ['#pause-guide', 'guide', settings.guide], ['#music', 'music', settings.music], ['#pause-music', 'music', settings.music]]) {
         $(id).textContent = toggleLabel(key, on);
         $(id).setAttribute('aria-pressed', String(on));
     }
@@ -1418,6 +1448,12 @@ function applyText() {
     document.documentElement.dataset.touchSize = settings.touchSize;
     document.documentElement.dataset.arena = settings.theme;
     renderer.setTheme(settings.theme);
+    renderer.setPalette(settings.palette);
+    $$('[data-palette]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.palette === settings.palette)));
+    for (const [id, value] of [['#volume', settings.volume], ['#music-volume', settings.musicVolume]]) {
+        $(id).value = String(value);
+        $(id).setAttribute('aria-valuetext', `${value}%`);
+    }
     const colors = { ice: '#2f86c8', sunset: '#a84f62', night: '#101b42' };
     document.querySelector('meta[name="theme-color"]').content = colors[settings.theme];
     $('#rules-help').textContent = settings.rules === 'competitive' ? s.rulesCompetitiveHelp : s.rulesArcadeHelp;
@@ -1506,6 +1542,33 @@ function bindUI() {
     pick('theme', 'theme');
     pick('hand', 'touchHand');
     pick('tsize', 'touchSize');
+    pick('palette', 'palette');
+    const toggleMusic = () => {
+        settings.music = !settings.music;
+        save();
+        audio.unlock();
+        audio.music = settings.music;
+        applyText();
+    };
+    $('#music').addEventListener('click', toggleMusic);
+    $('#pause-music').addEventListener('click', toggleMusic);
+    $('#volume').addEventListener('input', e => {
+        settings.volume = percent(e.target.value, 100);
+        audio.volume = settings.volume / 100;
+        e.target.setAttribute('aria-valuetext', `${settings.volume}%`);
+    });
+    $('#music-volume').addEventListener('input', e => {
+        settings.musicVolume = percent(e.target.value, 50);
+        audio.musicVolume = settings.musicVolume / 100;
+        e.target.setAttribute('aria-valuetext', `${settings.musicVolume}%`);
+    });
+    for (const id of ['#volume', '#music-volume']) {
+        $(id).addEventListener('change', () => {
+            save();
+            audio.unlock();
+            audio.play('select'); // hear the new effects volume
+        });
+    }
     const toggleSound = () => {
         audio.enabled = !audio.enabled;
         settings.sound = audio.enabled;
@@ -1550,6 +1613,7 @@ function bindUI() {
     $('#replay').addEventListener('click', startReplay);
     $('#replay-skip').addEventListener('click', endReplay);
     $('#share').addEventListener('click', shareResult);
+    $('#save-card').addEventListener('click', saveCard);
     $$('[data-action="fullscreen"]').forEach(b => b.addEventListener('click', toggleFullscreen));
     if (!document.fullscreenEnabled) $$('[data-action="fullscreen"]').forEach(b => { b.hidden = true; });
     document.addEventListener('fullscreenchange', () => { applyText(); updateRotation(); });
@@ -1582,6 +1646,7 @@ function bindUI() {
     document.addEventListener('visibilitychange', () => {
         input.reset();
         if (document.hidden) pause();
+        audio.holdMusic(document.hidden);
     });
     // The first touch or key unlocks audio (browsers require a user gesture).
     addEventListener('pointerdown', () => audio.unlock(), { once: true });
@@ -1630,7 +1695,7 @@ function bindUI() {
 function resultText() {
     const r = game.result;
     if (!r) return '';
-    if (r.mode === 'practice') return t().sharePractice(r.hits);
+    if (r.mode === 'practice') return r.drill === 'spike' ? t().shareSpikePractice(r.hits) : t().sharePractice(r.hits);
     if (r.survival) return t().shareSurvival(r.survival.points, r.survival.level);
     if (r.daily) return t().shareDaily(r.daily.number, r.winner === 0, `${r.scores[0]}–${r.scores[1]}`, r.daily.deficit, t()[r.level]);
     const sets = r.format === 'bo3' ? `${r.sets[0]}–${r.sets[1]}` : `${r.scores[0]}–${r.scores[1]}`;
@@ -1639,13 +1704,73 @@ function resultText() {
     return t().share2p(labels()[r.winner], sets, detail);
 }
 
+// ------------------------------------------------------------------ result card
+function cardData() {
+    const s = t();
+    const r = game.result;
+    const key = r.mode === 'practice' ? (r.drill === 'spike' ? 'spike' : 'practice')
+        : r.survival ? 'survival' : r.daily ? 'daily' : r.tour ? 'tour' : r.mode;
+    const parts = [s.histModes[key]];
+    if (r.mode === 'cpu' && !r.survival && r.level) parts.push(s[r.level]);
+    if (r.mode !== 'practice' && r.rules) parts.push(s[r.rules]);
+    if (r.format === 'bo3') parts.push(s.bo3);
+    return {
+        arena: settings.theme,
+        header: s.title,
+        title: $('#over-title').textContent,
+        score: $('#over-score').textContent,
+        detail: $('#over-detail').textContent,
+        mode: parts.join(' · '),
+        footer: s.cardFooter(dayId()),
+        winner: r.mode === 'practice' ? -1 : r.winner,
+        hats: [settings.hat, null],
+    };
+}
+
+/** The result card as a PNG blob, or null. */
+function cardBlob() {
+    if (!game.result) return Promise.resolve(null);
+    const canvas = drawResultCard(document.createElement('canvas'), cardData());
+    return new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+}
+
+/** Render the card when the result opens, so Share can attach it without waiting. */
+let card = null;
+function prepareCard() {
+    card = null;
+    const result = game.result;
+    cardBlob().then(blob => { if (game.result === result) card = blob; }).catch(() => {});
+}
+
+async function saveCard() {
+    const blob = card || await cardBlob();
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `penguin-volley-${dayId()}.png`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(t().imageSaved);
+}
+
 async function shareResult() {
     const text = resultText();
     if (!text) return;
     const url = new URL('./', location.href).href;
     if (navigator.share) {
+        // Share the card image too where the browser can share files. The
+        // card is already rendered: awaiting here could lose the tap that
+        // Safari requires for share().
+        let data = { title: t().title, text, url };
         try {
-            await navigator.share({ title: t().title, text, url });
+            const file = card && new File([card], 'penguin-volley-result.png', { type: 'image/png' });
+            if (file && navigator.canShare?.({ files: [file] })) data = { title: t().title, text: `${text} ${url}`, files: [file] };
+        } catch { /* text only */ }
+        try {
+            await navigator.share(data);
             stats = recordShare(stats);
             toast(t().shared);
             return;
@@ -1705,5 +1830,5 @@ requestAnimationFrame(frame);
 registerWorker();
 
 if (new URLSearchParams(location.search).has('debug')) {
-    window.__penguinVolley = { game, startMatch, settings, renderer, get stats() { return stats; } };
+    window.__penguinVolley = { game, startMatch, settings, renderer, audio, get stats() { return stats; } };
 }

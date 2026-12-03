@@ -10,6 +10,7 @@ export const HATS = [
     { id: 'crown', unlock: 'beatHard' },
     { id: 'laurel', unlock: 'tour' },
     { id: 'helmet', unlock: 'survival10' },
+    { id: 'cap', unlock: 'spike7' },
 ];
 export const HAT_IDS = HATS.map(h => h.id);
 

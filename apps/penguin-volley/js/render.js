@@ -2,7 +2,10 @@
 // Everything is drawn with paths; there are no image files.
 import { W, H, GROUND, NET, BALL_R } from './physics.js';
 
-const SCARF = ['#2f7de1', '#e2483d'];
+// Player colours: scarves, scores and pips. 'cb' is safe for the common
+// colour-vision deficiencies (Okabe-Ito blue and orange).
+export const PALETTES = { standard: ['#2f7de1', '#e2483d'], cb: ['#0072b2', '#e69f00'] };
+let SCARF = PALETTES.standard;
 const FONT = 'system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", Roboto, sans-serif';
 const ARENAS = new Set(['ice', 'sunset', 'night']);
 // Score labels and empty pips: dark on the day skies, light on the night sky.
@@ -68,7 +71,11 @@ export function createRenderer(canvas) {
         }
     }
 
-    return { resize, draw, setTheme };
+    function setPalette(name) {
+        SCARF = PALETTES[name] || PALETTES.standard;
+    }
+
+    return { resize, draw, setTheme, setPalette };
 }
 
 function drawBackground(w, h, scale, arena = 'ice') {
@@ -568,8 +575,89 @@ function drawHat(g, id, t) {
         g.lineTo(32, -86);
         g.stroke();
         break;
+    case 'cap':
+        // Sports cap with the brim forward (the penguin faces +x).
+        g.fillStyle = '#e94f8a';
+        g.beginPath();
+        g.ellipse(2, -86, 25, 15, 0, Math.PI, 0);
+        g.fill();
+        g.fillStyle = '#c23a72';
+        g.beginPath();
+        g.moveTo(18, -88);
+        g.quadraticCurveTo(40, -91, 44, -85);
+        g.quadraticCurveTo(34, -83, 18, -84);
+        g.closePath();
+        g.fill();
+        g.fillStyle = '#ffffff';
+        g.beginPath();
+        g.arc(2, -101, 3, 0, Math.PI * 2);
+        g.fill();
+        break;
     }
     g.restore();
+}
+
+/**
+ * A 1200 x 630 result card for sharing: the arena, both penguins (winner
+ * celebrating, with player 1's hat) and the result in a panel.
+ * card: { arena, header, title, score, detail, mode, footer, winner, hats }.
+ */
+export const CARD_W = 1200;
+export const CARD_H = 630;
+export function drawResultCard(canvas, card) {
+    canvas.width = CARD_W;
+    canvas.height = CARD_H;
+    const g = canvas.getContext('2d');
+    const k = CARD_W / W;          // court units to card pixels
+    const dy = CARD_H - GROUND * k - 30; // the ice floor fills the bottom 30 px
+    g.drawImage(drawBackground(CARD_W, Math.round(H * k), k, ARENAS.has(card.arena) ? card.arena : 'ice'), 0, dy);
+    g.setTransform(k, 0, 0, k, 0, dy);
+    drawClouds(g, 0);
+    const pose = side => (card.winner < 0 ? null : card.winner === side ? 'win' : 'lose');
+    for (const side of [0, 1]) {
+        const p = { side, x: side === 0 ? 95 : 705, y: GROUND, vx: 0, vy: 0, face: side === 0 ? 1 : -1, state: 'ground', spike: 0, swing: 0, squash: 0, timer: 0 };
+        drawShadow(g, p.x, p.y - 40, 34);
+        drawPenguin(g, p, 0, pose(side), card.hats?.[side]);
+    }
+    drawBall(g, { x: card.winner === 1 ? 705 : 95, y: GROUND - 150, vx: 0, vy: 0, angle: 0.6 }, 0);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+
+    // Result panel.
+    const [px, py, pw, ph] = [270, 70, 660, 470];
+    g.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    g.shadowColor = 'rgba(15, 40, 70, 0.35)';
+    g.shadowBlur = 30;
+    g.shadowOffsetY = 10;
+    roundRect(g, px, py, pw, ph, 28);
+    g.fill();
+    g.shadowColor = 'transparent';
+    g.textAlign = 'center';
+    g.textBaseline = 'alphabetic';
+    const cx = px + pw / 2;
+    const fit = (text, size, weight, max) => {
+        let n = size;
+        do g.font = `${weight} ${n--}px ${FONT}`; while (g.measureText(text).width > max && n > 12);
+    };
+    g.fillStyle = '#4a5b6e';
+    fit(card.header, 26, 800, pw - 80);
+    g.fillText(card.header, cx, py + 58);
+    g.fillStyle = '#1f2a3c';
+    fit(card.title, 64, 900, pw - 60);
+    g.fillText(card.title, cx, py + 145);
+    g.fillStyle = card.winner === 1 ? SCARF[1] : SCARF[0];
+    fit(card.score, 96, 900, pw - 60);
+    g.fillText(card.score, cx, py + 260);
+    g.fillStyle = '#4a5b6e';
+    let y = py + 320;
+    for (const line of [card.detail, card.mode].filter(Boolean)) {
+        fit(line, 30, 700, pw - 60);
+        g.fillText(line, cx, y);
+        y += 44;
+    }
+    g.fillStyle = '#6b7b8e';
+    fit(card.footer, 22, 600, pw - 60);
+    g.fillText(card.footer, cx, py + ph - 30);
+    return canvas;
 }
 
 function flipper(g, x, y, angle, color) {

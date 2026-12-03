@@ -28,6 +28,7 @@ export function createInput({ isActive, onPadChange, bindings = DEFAULT_BINDINGS
     // Keys pressed since the last read(): a tap shorter than one frame (fast
     // fingers, or a slow frame on a weak phone) still counts once.
     const tapped = [blank(), blank()];
+    const touchTapped = blank(); // the same for on-screen buttons
     let map = codeMap(bindings);
     const touch = blank();
     const touchButtons = new Map();
@@ -47,6 +48,7 @@ export function createInput({ isActive, onPadChange, bindings = DEFAULT_BINDINGS
     function reset() {
         keys.forEach(clear);
         tapped.forEach(clear);
+        clear(touchTapped);
         clear(touch);
         lastStart = false;
         touchUsed = false;
@@ -104,6 +106,7 @@ export function createInput({ isActive, onPadChange, bindings = DEFAULT_BINDINGS
                 clearTimeout(state.suppressTimer);
                 state.suppressTimer = setTimeout(() => { state.suppressClick = false; }, 1000);
                 touchUsed = true;
+                touchTapped[state.name] = true;
                 syncButton();
                 btn.setPointerCapture?.(e.pointerId);
             };
@@ -126,6 +129,7 @@ export function createInput({ isActive, onPadChange, bindings = DEFAULT_BINDINGS
                 }
                 e.preventDefault();
                 touchUsed = true;
+                touchTapped[state.name] = true;
                 state.pulse = true;
                 clearTimeout(state.pulseTimer);
                 state.pulseTimer = setTimeout(() => {
@@ -169,9 +173,10 @@ export function createInput({ isActive, onPadChange, bindings = DEFAULT_BINDINGS
         };
         const p = pads();
         const out = merged
-            ? [any(keys[0], keys[1], tapped[0], tapped[1], touch, ...p), blank()]
-            : [any(keys[0], tapped[0], touch, p[0]), any(keys[1], tapped[1], p[1])];
+            ? [any(keys[0], keys[1], tapped[0], tapped[1], touch, touchTapped, ...p), blank()]
+            : [any(keys[0], tapped[0], touch, touchTapped, p[0]), any(keys[1], tapped[1], p[1])];
         tapped.forEach(clear);
+        clear(touchTapped);
         return out;
     }
 

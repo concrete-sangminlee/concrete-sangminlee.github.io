@@ -11,6 +11,8 @@ const physics = await import(new URL('js/physics.js', DIR));
 const { createAI, aiInput, aiServeInput, aiConfigAt, AI_LEVELS } = await import(new URL('js/ai.js', DIR));
 const { HATS, hatUnlocked, hatsFor } = await import(new URL('js/hats.js', DIR));
 const keys = await import(new URL('js/keys.js', DIR));
+const drills = await import(new URL('js/drills.js', DIR));
+const audioMod = await import(new URL('js/audio.js', DIR));
 const { STRINGS } = await import(new URL('js/i18n.js', DIR));
 const statsMod = await import(new URL('js/stats.js', DIR));
 const { ACHIEVEMENTS, newlyEarned } = await import(new URL('js/achievements.js', DIR));
@@ -219,12 +221,13 @@ test('tutorial lessons fail for the wrong move', () => {
 });
 
 // ------------------------------------------------------------------ records
-test('older saved records carry over to schema v6', () => {
+test('older saved records carry over to schema v7', () => {
     const v2 = { version: 2, cpu: { hard: { w: 3, l: 1 } }, bo3: { arcade: { easy: { w: 1, l: 0 } } }, longestRally: 12, shares: 'x', achievements: { firstWin: '2026-01-02', 'bad id!': '2026-01-02', sweep: 'yesterday' } };
     globalThis.localStorage = { getItem: () => JSON.stringify(v2), setItem() {} };
     try {
         const s = statsMod.loadStats();
-        assert.equal(s.version, 6);
+        assert.equal(s.version, 7);
+        assert.equal(s.spikePracticeBest, 0);
         assert.deepEqual(s.history, []);
         assert.deepEqual([s.survivalBest, s.survivalRuns], [0, 0]);
         assert.deepEqual(s.cpu.hard, { w: 3, l: 1 });
@@ -470,4 +473,82 @@ test('recent matches keep the newest 20 valid entries', () => {
     assert.deepEqual([s.history[0].sets, s.history[1].lv, s.history[1].level], [[2, 1], 9, null]);
     const back = statsMod.parseImport(statsMod.exportStats(s));
     assert.deepEqual(back.history, s.history, 'history is exported');
+});
+
+// ------------------------------------------------------------------ v9
+/** Play one spike-practice attempt with a scripted player 1; returns { x, last }. */
+function spikeAttempt(script) {
+    const world = createWorld(3, 0);
+    drills.setupSpikeToss(world);
+    let last = null;
+    for (let f = 0; f < 600; f++) {
+        const res = stepWorld(world, [script(f, world), NO_INPUT], { allowContacts: [true, false] });
+        for (const e of res.events) {
+            if (!['hit', 'powerHit', 'spike', 'clash'].includes(e.type)) continue;
+            assert.equal(e.side, 0, 'player 2 never touches the ball');
+            last = e.type;
+        }
+        if (res.scorer >= 0) return { x: world.ball.x, last };
+    }
+    return null;
+}
+
+test('every spike-practice target can be hit with a spike', () => {
+    const targets = [0, 1, 2].map(i => drills.drillTarget('spike', i, 0));
+    assert.deepEqual(targets.map(t => t.x), [590, 680, 750]);
+    for (const target of targets) {
+        let found = false;
+        search: for (const mk of [0, 4, 8, 12, 16]) {
+            for (let j = 0; j < 40; j += 2) {
+                for (let h = j + 4; h < j + 34; h += 2) {
+                    for (const keys of [{ down: true }, {}, { up: true }, { left: true }]) {
+                        const r = spikeAttempt(f => press({ left: f < mk, up: f === j || (f > j && !!keys.up), down: f > j && !!keys.down, hit: f === h, ...(f >= h && f <= h + 2 && keys.left ? { left: true } : {}) }));
+                        if (r && drills.judgeDrill('spike', target, r.x, r.last).hit) { found = true; break search; }
+                    }
+                }
+            }
+        }
+        assert.ok(found, `target ${target.x}`);
+    }
+});
+
+test('spike practice only counts spikes; standing still misses', () => {
+    const target = drills.drillTarget('spike', 1, 0);
+    assert.deepEqual(drills.judgeDrill('spike', target, target.x, 'hit'), { hit: false, note: 'notSpike' });
+    assert.deepEqual(drills.judgeDrill('spike', target, target.x, 'spike'), { hit: true, note: null });
+    assert.deepEqual(drills.judgeDrill('spike', target, 100, 'spike'), { hit: false, note: null });
+    assert.deepEqual(drills.judgeDrill('serve', drills.drillTarget('serve', 0, 0), 480, null), { hit: true, note: null });
+    const still = spikeAttempt(() => NO_INPUT);
+    // A player who stands still bumps the toss over: never a hit, wherever it lands.
+    assert.equal(still?.last, 'hit', JSON.stringify(still));
+    for (const t of [0, 1, 2].map(i => drills.drillTarget('spike', i, 0))) assert.equal(drills.judgeDrill('spike', t, still.x, still.last).hit, false);
+    let s = statsMod.resetStats();
+    let r = statsMod.recordPractice(s, 7, 'spike');
+    assert.ok(r.improved);
+    assert.deepEqual([r.stats.spikePracticeBest, r.stats.practiceBest], [7, 0]);
+    assert.ok(newlyEarned(r.stats).includes('spike7'));
+    s = statsMod.recordHistory(r.stats, { date: '2026-12-04', mode: 'spike', score: [7, 10] });
+    assert.equal(s.history[0].mode, 'spike');
+});
+
+test('the music loop stays in tune, in time and under full scale', () => {
+    const { musicNotes, BAR_SECONDS, MUSIC_BPM } = audioMod;
+    assert.ok(Math.abs(BAR_SECONDS - (60 / MUSIC_BPM) * 4) < 1e-9);
+    for (let bar = -1; bar < 9; bar++) {
+        const notes = musicNotes(bar);
+        assert.deepEqual(musicNotes(bar), notes, 'deterministic');
+        for (const n of notes) {
+            assert.ok(n.t >= 0 && n.t < BAR_SECONDS && n.dur > 0 && n.dur < BAR_SECONDS, JSON.stringify(n));
+            if (!n.noise) assert.ok(n.freq > 80 && n.freq < 4000, `${n.freq} Hz`);
+        }
+        // Loudest moment: sum the notes sounding at each millisecond.
+        let peak = 0;
+        for (let ms = 0; ms < BAR_SECONDS * 1000; ms++) {
+            const t = ms / 1000;
+            peak = Math.max(peak, notes.filter(n => t >= n.t && t < n.t + n.dur).reduce((a, n) => a + n.gain, 0));
+        }
+        assert.ok(peak < 0.6, `peak ${peak}`);
+    }
+    assert.notDeepEqual(musicNotes(0), musicNotes(1));
+    assert.deepEqual(musicNotes(0), musicNotes(4), 'four-bar loop');
 });

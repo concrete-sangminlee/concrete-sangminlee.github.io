@@ -139,6 +139,9 @@ h2 { font-size: 1.5rem; font-weight: 850; }
 .pause-opts { display: grid; gap: 6px; margin-top: 12px; }
 .result-actions:not(:has(> :not([hidden]))) { display: none; }
 .menu-modes { grid-template-columns: 1fr 1fr; }
+.save-card { display: block; margin: -4px auto 8px; }
+.range { width: min(58%, 220px); accent-color: #075bb5; cursor: pointer; }
+.range:focus-visible { outline: 3px solid #075bb5; outline-offset: 3px; }
 .menu-modes .btn { padding: 4px 10px; line-height: 1.15; font-size: 0.95rem; }
 .menu-modes > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 .select {
@@ -328,10 +331,12 @@ html.is-rotated .playfield {
     .tagline { margin: 1px 0 7px; font-size: 0.8rem; }
     .card:not(.card-small) { width: min(100%, 540px); }
     .modes { grid-template-columns: 1fr 1fr; gap: 6px; }
-    .menu-modes { grid-template-columns: 1fr 1fr 1fr; }
+    /* Three per row on six tracks, so a short last row still fills it. */
+    .menu-modes { grid-template-columns: repeat(6, 1fr); }
     .menu-modes .btn { font-size: 0.86rem; }
-    .menu-modes > :last-child:nth-child(odd) { grid-column: auto; }
-    .menu-modes > :last-child:nth-child(3n + 1) { grid-column: 1 / -1; }
+    .menu-modes > *, .menu-modes > :last-child:nth-child(odd) { grid-column: span 2; }
+    .menu-modes > :nth-child(3n + 1):nth-last-child(2), .menu-modes > :nth-child(3n + 2):last-child { grid-column: span 3; }
+    .menu-modes > :nth-child(3n + 1):last-child { grid-column: 1 / -1; }
     .modes > :nth-child(3):last-child { grid-column: 1 / -1; }
     .btn { min-height: 38px; font-size: 0.88rem; }
     .setup, .howto { margin-top: 5px; }
