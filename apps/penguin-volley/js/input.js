@@ -134,7 +134,27 @@ export function createInput({ isActive, onPadChange }) {
         });
     }
 
-    const pads = () => [...(navigator.getGamepads?.() || [])].filter(p => p && p.connected).map(padState);
+    const connected = () => [...(navigator.getGamepads?.() || [])].filter(p => p && p.connected);
+    const pads = () => connected().map(padState);
+
+    /**
+     * Rumble pad `index` (the same order as read(): first pad is player 1), or
+     * every pad when index is null. Pads without a vibration actuator are skipped.
+     */
+    function rumble(index, duration, strength = 0.6) {
+        const list = connected();
+        const targets = index == null ? list : [list[index]].filter(Boolean);
+        const strong = Math.max(0, Math.min(1, strength));
+        for (const pad of targets) {
+            try {
+                pad.vibrationActuator?.playEffect?.('dual-rumble', {
+                    duration: Math.max(1, Math.min(2000, Math.round(duration))),
+                    strongMagnitude: strong,
+                    weakMagnitude: Math.min(1, strong + 0.2),
+                })?.catch?.(() => {});
+            } catch { /* unsupported */ }
+        }
+    }
 
     /** Inputs for [player 1, player 2]. `merged`: one human using every control. */
     function read(merged) {
@@ -162,6 +182,7 @@ export function createInput({ isActive, onPadChange }) {
         bindTouch,
         reset,
         startPressed,
+        rumble,
         get touchUsed() { return touchUsed; },
         get padCount() { return pads().length; },
     };

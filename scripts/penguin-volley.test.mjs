@@ -8,7 +8,8 @@ import fs from 'node:fs';
 const DIR = new URL('../apps/penguin-volley/', import.meta.url);
 const read = rel => fs.readFileSync(new URL(rel, DIR), 'utf8');
 const physics = await import(new URL('js/physics.js', DIR));
-const { createAI, aiInput, aiServeInput } = await import(new URL('js/ai.js', DIR));
+const { createAI, aiInput, aiServeInput, aiConfigAt, AI_LEVELS } = await import(new URL('js/ai.js', DIR));
+const { HATS, hatUnlocked, hatsFor } = await import(new URL('js/hats.js', DIR));
 const { STRINGS } = await import(new URL('js/i18n.js', DIR));
 const statsMod = await import(new URL('js/stats.js', DIR));
 const { ACHIEVEMENTS, newlyEarned } = await import(new URL('js/achievements.js', DIR));
@@ -26,6 +27,7 @@ test('English and Korean strings have the same shape', () => {
         : [`${p}${k}:${Array.isArray(v) ? `array${v.length}` : typeof v}`]));
     assert.deepEqual(shape(STRINGS.ko).sort(), shape(STRINGS.en).sort());
     for (const a of ACHIEVEMENTS) assert.equal(STRINGS.en.ach[a.id]?.length, 2, a.id);
+    for (const h of HATS) assert.equal(typeof STRINGS.en.hats[h.id], 'string', h.id);
     for (const l of LESSONS) {
         assert.equal(typeof STRINGS.en.lessons[l.id], 'string', l.id);
         for (const keys of Object.values(STRINGS.en.lessonKeys)) assert.equal(typeof STRINGS.en.lessonText[l.id](keys), 'string');
@@ -216,12 +218,13 @@ test('tutorial lessons fail for the wrong move', () => {
 });
 
 // ------------------------------------------------------------------ records
-test('older saved records carry over to schema v4', () => {
+test('older saved records carry over to schema v5', () => {
     const v2 = { version: 2, cpu: { hard: { w: 3, l: 1 } }, bo3: { arcade: { easy: { w: 1, l: 0 } } }, longestRally: 12, shares: 'x', achievements: { firstWin: '2026-01-02', 'bad id!': '2026-01-02', sweep: 'yesterday' } };
     globalThis.localStorage = { getItem: () => JSON.stringify(v2), setItem() {} };
     try {
         const s = statsMod.loadStats();
-        assert.equal(s.version, 4);
+        assert.equal(s.version, 5);
+        assert.deepEqual([s.survivalBest, s.survivalRuns], [0, 0]);
         assert.deepEqual(s.cpu.hard, { w: 3, l: 1 });
         assert.deepEqual(s.bo3.arcade.easy, { w: 1, l: 0 });
         assert.equal(s.shares, 0);
@@ -309,4 +312,90 @@ test('the daily challenge is fixed per day and varies across days', () => {
     assert.equal(previousDay('2028-03-01'), '2028-02-29');
     assert.equal(dayId(new Date(2026, 1, 3)), '2026-02-03');
     assert.ok(NET.x === 400);
+});
+
+// ------------------------------------------------------------------ v7
+test('the survival ramp starts at Easy, passes Normal and Hard, and keeps tightening', () => {
+    const pick = cfg => JSON.stringify(cfg);
+    const strip = ({ ...c }) => c;
+    const levels = Object.fromEntries(AI_LEVELS.map(l => [l, createAI(1, l).cfg]));
+    assert.equal(pick(aiConfigAt(1)), pick(strip(levels.easy)));
+    assert.equal(pick(aiConfigAt(6)), pick(strip(levels.normal)));
+    assert.equal(pick(aiConfigAt(11)), pick(strip(levels.hard)));
+    assert.equal(pick(aiConfigAt(16)), pick(aiConfigAt(40)));
+    for (let n = 1; n < 16; n++) {
+        const [a, b] = [aiConfigAt(n), aiConfigAt(n + 1)];
+        assert.ok(b.noise <= a.noise && b.replan <= a.replan && b.react <= a.react && b.attack >= a.attack, `level ${n} -> ${n + 1}`);
+        assert.ok(b.react >= 9, 'human reaction time');
+    }
+    assert.equal(createAI(1, 'easy', 1, aiConfigAt(16)).cfg.noise, aiConfigAt(16).noise);
+});
+
+test('late survival levels beat Hard', () => {
+    let won = 0;
+    let total = 0;
+    for (let i = 0; i < 10; i++) {
+        const swap = i % 2 === 1;
+        const cfgs = swap ? [aiConfigAt(11), aiConfigAt(16)] : [aiConfigAt(16), aiConfigAt(11)];
+        const world = createWorld(700 + i, 0);
+        const ais = [createAI(0, 'normal', i * 3 + 1, cfgs[0]), createAI(1, 'normal', i * 7 + 5, cfgs[1])];
+        const score = [0, 0];
+        let server = i % 2;
+        while (score[0] < 7 && score[1] < 7) {
+            resetRally(world, server);
+            launchServe(world, server, aiServeInput(ais[server], world));
+            let res;
+            do res = stepWorld(world, [aiInput(ais[0], world), aiInput(ais[1], world)]); while (res.scorer < 0);
+            score[res.scorer]++;
+            server = res.scorer;
+        }
+        won += score[swap ? 1 : 0];
+        total += score[0] + score[1];
+    }
+    assert.ok(won / total > 0.55, `level 16 vs 11: ${(won / total).toFixed(2)}`);
+});
+
+test('survival runs keep the best score and stay out of level records', () => {
+    let s = statsMod.resetStats();
+    s = statsMod.recordMatch(s, { mode: 'survival', level: 'normal', won: false, spikes: 3, longestRally: 8 }).stats;
+    assert.equal(s.streak, 0);
+    assert.equal(s.spikes, 3);
+    assert.deepEqual(s.cpu.normal, { w: 0, l: 0 });
+    let r = statsMod.recordSurvival(s, 6);
+    assert.ok(r.improved);
+    r = statsMod.recordSurvival(r.stats, 4);
+    assert.ok(!r.improved);
+    assert.deepEqual([r.stats.survivalBest, r.stats.survivalRuns], [6, 2]);
+    r = statsMod.recordSurvival(r.stats, 10);
+    assert.deepEqual(newlyEarned(r.stats), ['survival10']);
+});
+
+test('records export and import round-trip; other files are rejected', () => {
+    let s = statsMod.resetStats();
+    s = statsMod.recordMatch(s, { mode: 'cpu', level: 'hard', won: true, longestRally: 9 }).stats;
+    s = statsMod.unlockAchievements(s, ['beatHard'], new Date(2026, 9, 6));
+    const text = statsMod.exportStats(s, new Date(Date.UTC(2026, 9, 6)));
+    const back = statsMod.parseImport(text);
+    assert.deepEqual(back, s);
+    assert.equal(JSON.parse(text).format, statsMod.EXPORT_FORMAT);
+    for (const bad of ['', 'not json', '[]', '{}', JSON.stringify({ format: 'other', stats: {} }), JSON.stringify({ format: statsMod.EXPORT_FORMAT, stats: [] }), 'x'.repeat(300000)]) {
+        assert.equal(statsMod.parseImport(bad), null, bad.slice(0, 30));
+    }
+    // Hostile values are cleaned like saved records.
+    const dirty = statsMod.parseImport(JSON.stringify({ format: statsMod.EXPORT_FORMAT, stats: { cpu: { easy: { w: -5, l: 'x' } }, practiceBest: 99, achievements: { crown: '<b>', firstWin: '2026-01-01' }, __proto__: { polluted: 1 } } }));
+    assert.deepEqual(dirty.cpu.easy, { w: 0, l: 0 });
+    assert.equal(dirty.practiceBest, 10);
+    assert.deepEqual(dirty.achievements, { firstWin: '2026-01-01' });
+    assert.equal({}.polluted, undefined);
+});
+
+test('hats unlock with achievements', () => {
+    const ids = new Set(ACHIEVEMENTS.map(a => a.id));
+    for (const h of HATS) if (h.unlock) assert.ok(ids.has(h.unlock), h.id);
+    assert.equal(new Set(HATS.map(h => h.unlock).filter(Boolean)).size, HATS.length - 1, 'one hat per achievement');
+    const s = statsMod.resetStats();
+    assert.deepEqual(HATS.filter(h => hatUnlocked(s, h.id)).map(h => h.id), ['none']);
+    s.achievements = { beatHard: '2026-10-06' };
+    assert.ok(hatUnlocked(s, 'crown') && !hatUnlocked(s, 'beanie') && !hatUnlocked(s, 'nope'));
+    assert.deepEqual(hatsFor(['firstWin', 'sweep', 'tour']), ['beanie', 'laurel']);
 });

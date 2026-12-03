@@ -1,11 +1,12 @@
 // Penguin Volley: game flow, menus and the main loop.
 import { createWorld, stepWorld, resetRally, placeServe, launchServe, predictLanding, NO_INPUT, GROUND } from './physics.js';
-import { createAI, aiInput, aiServeInput } from './ai.js';
+import { createAI, aiInput, aiServeInput, aiConfigAt } from './ai.js';
 import { createRenderer } from './render.js';
 import { createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { STRINGS, detectLang } from './i18n.js';
-import { loadStats, recordMatch, recordPractice, recordPerfectHits, recordHighlightViewed, recordShare, recordTourComplete, recordTutorialComplete, recordDaily, currentDailyStreak, unlockAchievements, resetStats, LEVELS } from './stats.js';
+import { loadStats, recordMatch, recordPractice, recordPerfectHits, recordHighlightViewed, recordShare, recordTourComplete, recordTutorialComplete, recordDaily, currentDailyStreak, recordSurvival, exportStats, parseImport, replaceStats, unlockAchievements, resetStats, LEVELS } from './stats.js';
+import { HATS, HAT_IDS, hatUnlocked, hatsFor, hatOf } from './hats.js';
 import { LESSONS, startLesson, stepLesson, lessonTarget } from './tutorial.js';
 import { createMatchStats, startRallyStats, countEvent, countPoint, MATCH_STAT_ROWS } from './matchstats.js';
 import { dailyChallenge, dayId } from './daily.js';
@@ -26,6 +27,8 @@ const REPLAY_SLOW_SNAPSHOTS = 60; // the last 2 seconds replay at half speed
 const TOUR = ['easy', 'normal', 'hard']; // CPU tour stages, in order
 const RALLY_SHOWN = 5;            // touches before the rally counter appears
 const COMEBACK_POINTS = 4;        // deficit a set win must overcome for Comeback
+const SURVIVAL_LIVES = 3;         // CPU points that end a survival run
+const IMPORT_MAX_BYTES = 200000;  // records files are a few kilobytes
 
 // ------------------------------------------------------------------ settings
 const oneOf = (value, allowed, fallback) => allowed.includes(value) ? value : fallback;
@@ -48,6 +51,7 @@ function load() {
         touchHand: oneOf(raw.touchHand, ['right', 'left'], 'right'),
         matchesStarted: finiteInt(raw.matchesStarted, 0),
         tourStage: Math.min(TOUR.length - 1, finiteInt(raw.tourStage, 0)),
+        hat: oneOf(raw.hat, HAT_IDS, 'none'),
     };
 }
 const settings = load();
@@ -59,6 +63,7 @@ const t = () => STRINGS[lang];
 let stats = loadStats();
 // Achievements that only read records unlock quietly from older records.
 stats = unlockAchievements(stats, newlyEarned(stats));
+if (!hatUnlocked(stats, settings.hat)) settings.hat = 'none';
 
 // ------------------------------------------------------------------ state
 const canvas = $('#court');
@@ -67,7 +72,7 @@ const audio = createAudio();
 audio.enabled = settings.sound;
 const input = createInput({
     isActive: () => game.phase === 'play' || game.phase === 'ready' || LESSON_PHASES.has(game.phase),
-    onPadChange: (pad, on) => toast(on ? t().padOn : t().padOff),
+    onPadChange: (pad, on) => { toast(on ? t().padOn : t().padOff); applyText(); },
 });
 
 const game = {
@@ -112,6 +117,7 @@ const game = {
     replayState: null,
     tour: null,       // { stage, done } during a CPU tour match
     daily: null,      // today's challenge during a daily match
+    survival: null,   // { lives } during a survival run
     tutorial: null,   // { passed: lesson ids, skipped } during the tutorial
     lesson: null,     // current lesson attempt (tutorial.js)
     lessonOutcome: null,
@@ -127,6 +133,8 @@ const game = {
 const matchLevel = () => (game.daily ? game.daily.level : game.tour ? TOUR[game.tour.stage] : settings.level);
 // The daily challenge brings its own rules and target; other matches use the settings.
 const matchRules = () => (game.daily ? game.daily.rules : settings.rules);
+/** Survival CPU level: one up for every point player 1 has won. */
+const survivalLevel = () => 1 + game.scores[0];
 const matchPoints = () => (game.daily ? game.daily.points : settings.points);
 const LESSON_PHASES = new Set(['lessonIntro', 'lesson', 'lessonResult']);
 const scoredMode = () => game.mode === 'cpu' || game.mode === '2p';
@@ -139,7 +147,7 @@ function resetForRally(server) {
     startRallyStats(game.matchStats, server);
     const seed = (Math.random() * 1e9) | 0;
     if (game.mode === 'demo') game.ais = [createAI(0, 'normal', seed), createAI(1, 'normal', seed ^ 0x5bd1e995)];
-    else if (game.mode === 'cpu') game.ais = [null, createAI(1, matchLevel(), seed)];
+    else if (game.mode === 'cpu') game.ais = [null, createAI(1, matchLevel(), seed, game.survival ? aiConfigAt(survivalLevel()) : null)];
     else game.ais = [];
 }
 
@@ -147,6 +155,7 @@ function startDemo() {
     game.mode = 'demo';
     game.tour = null;
     game.daily = null;
+    game.survival = null;
     game.tutorial = null;
     game.lesson = null;
     game.world = createWorld((Math.random() * 1e9) | 0, 0);
@@ -175,9 +184,10 @@ function startMatch(mode) {
     input.reset();
     game.tour = mode === 'tour' ? { stage: settings.tourStage, done: false } : null;
     game.daily = mode === 'daily' ? dailyChallenge() : null;
+    game.survival = mode === 'survival' ? { lives: SURVIVAL_LIVES } : null;
     game.tutorial = mode === 'tutorial' ? { passed: [], skipped: 0 } : null;
     game.lesson = null;
-    if (mode === 'tour' || mode === 'daily') mode = 'cpu';
+    if (mode === 'tour' || mode === 'daily' || mode === 'survival') mode = 'cpu';
     game.mode = mode;
     returnFocus = null;
     game.world = createWorld((Math.random() * 1e9) | 0, 0);
@@ -198,7 +208,7 @@ function startMatch(mode) {
     game.setHistory = [];
     game.setNumber = 1;
     game.setWinner = -1;
-    game.format = mode === 'practice' || mode === 'tutorial' || game.daily ? 'single' : settings.format;
+    game.format = mode === 'practice' || mode === 'tutorial' || game.daily || game.survival ? 'single' : settings.format;
     game.matchStats = createMatchStats();
     game.result = null;
     game.perfectHits = 0;
@@ -248,7 +258,7 @@ function readyPhase(frames, opening = false) {
     const a = game.scores[0];
     const b = game.scores[1];
     const competitive = matchRules() === 'competitive' && game.mode !== 'practice';
-    const deuce = competitive && a >= matchPoints() - 1 && b >= matchPoints() - 1 && a === b;
+    const deuce = !game.survival && competitive && a >= matchPoints() - 1 && b >= matchPoints() - 1 && a === b;
     // A side has set point when its next point would win the set; in Arcade
     // both sides can have it at once (for example 14-14 to 15).
     const scoring = game.mode !== 'practice';
@@ -257,11 +267,16 @@ function readyPhase(frames, opening = false) {
     const setPoint = !matchPoint && [0, 1].some(setPointFor);
     let hint = opening && game.showHints ? hintText() : null;
     if (opening && game.daily) hint = [dailyBrief(), ...(hint ? [].concat(hint) : [])];
+    if (opening && game.survival) hint = [t().survivalBrief, ...(hint ? [].concat(hint) : [])];
     if (deuce) game.setDeuce = true;
     const ready = opening && game.daily ? t().dailyTitle(game.daily.number)
-        : opening && game.tour ? t().tourStage(game.tour.stage + 1, t()[matchLevel()]) : t().ready;
+        : opening && game.survival ? t().survival
+            : opening && game.tour ? t().tourStage(game.tour.stage + 1, t()[matchLevel()]) : t().ready;
+    // Survival has no match point for player 1; one more CPU point ends the run.
+    const call = game.survival ? (matchPoint ? t().lastLife : ready)
+        : deuce ? t().deuce : matchPoint ? t().matchPoint : setPoint ? t().setPoint : ready;
     game.lastEvent = 'ready';
-    setPhase('ready', frames + (hint ? 50 : 0), deuce ? t().deuce : matchPoint ? t().matchPoint : setPoint ? t().setPoint : ready, hint);
+    setPhase('ready', frames + (hint ? 50 : 0), call, hint);
     announce();
 }
 
@@ -279,14 +294,16 @@ function hintText() {
 }
 
 const labels = () => {
+    if (game.mode === 'cpu' && game.survival) return [t().p1, `${t().cpu} · ${t().cpuLevel(survivalLevel())}`];
     if (game.mode === 'cpu') return [t().p1, game.tour || game.daily ? `${t().cpu} · ${t()[matchLevel()]}` : t().cpu];
     if (game.mode === 'practice') return [t().hits, t().attempts];
     return [t().p1, t().p2];
 };
 const maxTouches = () => matchRules() === 'competitive' && scoredMode() ? 3 : 0;
 /** Has `side` won the set with `score` points (default: its current score)? */
-const wonSet = (side, score = game.scores[side]) => score >= matchPoints()
-    && (matchRules() !== 'competitive' || score - game.scores[1 - side] >= 2);
+const wonSet = (side, score = game.scores[side]) => (game.survival
+    ? side === 1 && score >= SURVIVAL_LIVES
+    : score >= matchPoints() && (matchRules() !== 'competitive' || score - game.scores[1 - side] >= 2));
 
 function dailyBrief() {
     const s = t();
@@ -599,14 +616,15 @@ function updateTrail() {
 }
 
 function onEvent(e) {
-    const mine = game.mode !== 'demo' && e.side === 0;
+    // Feedback for the human whose penguin it is (both in 2P).
+    const mine = game.mode !== 'demo' && (e.side === 0 || (game.mode === '2p' && e.side === 1));
     switch (e.type) {
     case 'hit':
         game.rallyTouches++;
         game.rallyHighlight += 1;
         audio.play('hit');
         burst(e.x, e.y, 6, '#ffffff', 2.2);
-        if (mine) buzz(12);
+        if (mine) buzz(12, e.side);
         break;
     case 'powerHit': {
         game.rallyTouches++;
@@ -627,7 +645,7 @@ function onEvent(e) {
         audio.play('spike');
         game.shake = e.grade === 'perfect' ? 6 : 3;
         burst(e.x, e.y, e.grade === 'perfect' ? 16 : 9, e.grade === 'perfect' ? '#ffea82' : '#ffffff', e.grade === 'perfect' ? 4.5 : 3);
-        if (human) buzz(e.grade === 'perfect' ? [20, 20, 35] : 20);
+        if (human) buzz(e.grade === 'perfect' ? [20, 20, 35] : 20, e.side);
         break;
     }
     case 'spike':
@@ -641,7 +659,7 @@ function onEvent(e) {
             game.flash = 0.22;
         }
         burst(e.x, e.y, 14, '#ffe27a', 4);
-        if (mine) buzz(30);
+        if (mine) buzz(30, e.side);
         break;
     case 'jump':
         audio.play('jump');
@@ -649,7 +667,7 @@ function onEvent(e) {
     case 'dive':
         audio.play('dive');
         burst(e.x, GROUND - 4, 12, '#ffffff', 3);
-        if (mine) buzz(18);
+        if (mine) buzz(18, e.side);
         break;
     case 'land':
         burst(e.x, GROUND - 2, 5, '#ffffff', 1.6);
@@ -701,6 +719,7 @@ function onPoint(scorer, reason = 'ground') {
     game.shake = 4;
     game.trail = [];
     game.scores[scorer]++;
+    if (game.survival) game.survival.lives = SURVIVAL_LIVES - game.scores[1];
     if (game.mode === 'cpu') game.setTrail = Math.max(game.setTrail, game.scores[1] - game.scores[0]);
     game.server = scorer;
     game.pointReason = reason;
@@ -733,7 +752,8 @@ function onPoint(scorer, reason = 'ground') {
     } else {
         game.whistle = 15;
         buzz(40);
-        const pointMessage = reason === 'touchFault' ? t().touchFault(labels()[1 - scorer]) : t().point(labels()[scorer]);
+        const pointMessage = reason === 'touchFault' ? t().touchFault(labels()[1 - scorer])
+            : game.survival && scorer === 0 ? t().survivalLevelUp(survivalLevel()) : t().point(labels()[scorer]);
         setPhase('point', 90, pointMessage);
     }
     announce();
@@ -741,7 +761,7 @@ function onPoint(scorer, reason = 'ground') {
 
 function finishMatch() {
     const res = recordMatch(stats, {
-        mode: game.daily ? 'daily' : game.mode, // daily matches start behind: not in level records
+        mode: game.daily ? 'daily' : game.survival ? 'survival' : game.mode, // not in level records
         level: matchLevel(),
         rules: matchRules(),
         format: game.format,
@@ -758,6 +778,7 @@ function finishMatch() {
         rules: matchRules(),
         scores: [...game.scores],
         daily: game.daily ? { number: game.daily.number, deficit: game.daily.start[1] - game.daily.start[0] } : null,
+        survival: game.survival ? { points: game.scores[0], level: survivalLevel() } : null,
         sets: [...game.sets],
         setHistory: game.setHistory.map(x => [...x]),
         level: matchLevel(),
@@ -767,6 +788,11 @@ function finishMatch() {
     });
     const notes = [];
     if (game.tour) notes.push(advanceTour(game.winner === 0));
+    if (game.survival) {
+        const run = recordSurvival(stats, game.scores[0]);
+        stats = run.stats;
+        if (run.improved) notes.push(t().survivalBestNote(stats.survivalBest));
+    }
     if (game.daily) {
         const won = game.winner === 0;
         const daily = recordDaily(stats, game.daily.id, won);
@@ -816,8 +842,10 @@ function unlockEarned(match = null) {
     const text = t().achUnlocked(ids.map(id => t().ach[id][0]).join(', '));
     toast(text);
     audio.play('achievement');
-    if (isTouch()) buzz([30, 40, 30]);
-    return [text];
+    buzz([30, 40, 30]);
+    const hats = hatsFor(ids);
+    if (hats.length) applyHatSelect();
+    return hats.length ? [text, t().newHat(hats.map(h => t().hats[h]).join(', '))] : [text];
 }
 
 function rematchLabel() {
@@ -825,6 +853,7 @@ function rematchLabel() {
     const tour = game.tour;
     if (game.mode === 'tutorial') return s.vsCpu;
     if (game.daily) return game.winner === 0 ? s.rematch : s.tryAgain;
+    if (game.survival) return s.tryAgain;
     if (!tour) return s.rematch;
     if (tour.done) return s.tourAgain;
     return game.winner === 0 ? s.tourNext(s[TOUR[tour.stage + 1]]) : s.tryAgain;
@@ -878,8 +907,18 @@ function finishPractice() {
 }
 
 // ------------------------------------------------------------------ feedback
-function buzz(pattern) {
-    if (settings.vibration && isTouch() && navigator.vibrate) navigator.vibrate(pattern);
+/**
+ * Phone vibration (player 1 only: the touch controls are player 1's) and
+ * controller rumble for `side`'s pad (every pad when they all play player 1).
+ */
+function buzz(pattern, side = 0) {
+    if (!settings.vibration) return;
+    if (side === 0 && isTouch() && navigator.vibrate) navigator.vibrate(pattern);
+    if (input.padCount === 0) return;
+    const steps = [].concat(pattern);
+    const on = steps.filter((_, i) => i % 2 === 0);
+    const ms = on.reduce((a, b) => a + b, 0) + steps.filter((_, i) => i % 2 === 1).reduce((a, b) => a + b, 0);
+    input.rumble(game.mode === '2p' ? side : null, ms, Math.min(1, 0.35 + Math.max(...on) / 100));
 }
 
 function burst(x, y, n, color, speed) {
@@ -963,6 +1002,8 @@ function frame(now) {
         rallyLabel: showRally ? t().rally(game.rallyTouches) : null,
         rallyRecord: showRally && stats.longestRally >= RALLY_SHOWN && game.rallyTouches > stats.longestRally,
         poses: replayFrame ? null : game.poses, // the rally, not the final celebration
+        hats: [settings.hat, null],
+        lives: game.survival ? { left: SURVIVAL_LIVES - displayScores[1], max: SURVIVAL_LIVES } : null,
     });
     requestAnimationFrame(frame);
 }
@@ -1029,14 +1070,17 @@ function showOverlay(name) {
     if (name === 'over') {
         const w = game.winner;
         $('#over-title').textContent = game.mode === 'tutorial' ? t().tutorialComplete
-            : game.mode === 'practice' ? t().practiceComplete
+            : game.survival ? t().survivalOver
+                : game.mode === 'practice' ? t().practiceComplete
             : game.mode === 'cpu' ? (w === 0 ? t().youWin : t().youLose)
                 : t().wins(labels()[w]);
         $('#over-score').textContent = game.mode === 'tutorial' ? `${game.tutorial.passed.length} / ${LESSONS.length}`
-            : game.mode === 'practice' ? `${game.practice.hits} / ${game.practice.total}`
+            : game.survival ? t().survivalScore(game.scores[0])
+                : game.mode === 'practice' ? `${game.practice.hits} / ${game.practice.total}`
             : game.format === 'bo3' ? `${game.sets[0]} : ${game.sets[1]}` : `${game.scores[0]} : ${game.scores[1]}`;
         $('#over-detail').textContent = game.format === 'bo3' ? game.setHistory.map((x, i) => `${i + 1}: ${x[0]}–${x[1]}`).join(' · ')
-            : game.daily ? t().dailyTitle(game.daily.number) : '';
+            : game.daily ? t().dailyTitle(game.daily.number)
+                : game.survival ? t().survivalReached(survivalLevel()) : '';
         renderMatchStats();
         $('#replay').hidden = !game.highlight?.frames.length;
         $('#share').hidden = !game.result;
@@ -1136,6 +1180,7 @@ function renderRecords() {
         s.recPerfect(stats.perfectHits),
         s.recTours(stats.toursCompleted),
         s.recDaily(stats.daily.wins, currentDailyStreak(stats, dayId()), stats.daily.bestStreak),
+        s.recSurvival(stats.survivalBest),
     ].map(text => {
         const li = document.createElement('li');
         li.textContent = text;
@@ -1160,7 +1205,8 @@ function renderAchievements() {
         const title = document.createElement('b');
         title.textContent = name;
         const small = document.createElement('small');
-        small.textContent = desc;
+        const hat = hatOf(a.id);
+        small.textContent = hat ? `${desc} · ${s.achReward(s.hats[hat])}` : desc;
         text.append(title, small);
         const state = document.createElement('span');
         state.className = 'ach-state';
@@ -1221,10 +1267,62 @@ function applyText() {
         b.title = fs ? s.exitFullscreen : s.fullscreen;
         if (b.dataset.text !== undefined) b.textContent = fs ? s.exitFullscreen : s.fullscreen;
     });
-    $('#vibration').hidden = !isTouch();
+    $('#vibration').hidden = !(isTouch() || input.padCount > 0);
     $('.touch-pref').hidden = !isTouch();
+    applyHatSelect();
     renderRecords();
     announce();
+}
+
+/** Hat options: unlocked ones by name, locked ones disabled with what unlocks them. */
+function applyHatSelect() {
+    const s = t();
+    if (!hatUnlocked(stats, settings.hat)) {
+        settings.hat = 'none'; // e.g. after resetting or importing records
+        save();
+    }
+    $('#hat').replaceChildren(...HATS.map(h => {
+        const o = document.createElement('option');
+        o.value = h.id;
+        const open = hatUnlocked(stats, h.id);
+        o.disabled = !open;
+        o.textContent = open ? s.hats[h.id] : s.hatLocked(s.hats[h.id], s.ach[h.unlock][1]);
+        o.selected = h.id === settings.hat;
+        return o;
+    }));
+}
+
+// ------------------------------------------------------------------ records backup
+function exportRecords() {
+    const blob = new Blob([exportStats(stats)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `penguin-volley-records-${dayId()}.json`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(t().exported);
+}
+
+async function importRecords(file) {
+    let parsed = null;
+    if (file && file.size <= IMPORT_MAX_BYTES) {
+        try { parsed = parseImport(await file.text()); } catch { parsed = null; }
+    }
+    if (!parsed) {
+        toast(t().importFailed);
+        return;
+    }
+    const groups = [parsed.cpu, parsed.competitive, parsed.bo3.arcade, parsed.bo3.competitive];
+    const wins = groups.reduce((n, g) => n + LEVELS.reduce((m, l) => m + g[l].w, 0), 0);
+    if (!confirm(t().importConfirm(wins, Object.keys(parsed.achievements).length))) return;
+    stats = replaceStats(parsed);
+    stats = unlockAchievements(stats, newlyEarned(stats));
+    save();
+    applyText();
+    toast(t().imported);
 }
 
 function bindUI() {
@@ -1259,10 +1357,23 @@ function bindUI() {
     $('#replay-toggle').addEventListener('click', () => { settings.replay = !settings.replay; save(); applyText(); audio.play('select'); });
     $('#lang').addEventListener('click', () => { lang = lang === 'ko' ? 'en' : 'ko'; settings.lang = lang; save(); applyText(); });
     $('#rec-reset').addEventListener('click', () => {
-        if (confirm(t().recResetConfirm)) { stats = resetStats(); renderRecords(); }
+        if (confirm(t().recResetConfirm)) { stats = resetStats(); applyText(); }
+    });
+    $('#rec-export').addEventListener('click', exportRecords);
+    $('#rec-import').addEventListener('click', () => $('#rec-import-file').click());
+    $('#rec-import-file').addEventListener('change', e => {
+        const file = e.target.files?.[0];
+        e.target.value = ''; // the same file can be chosen again
+        importRecords(file);
+    });
+    $('#hat').addEventListener('change', e => {
+        if (!hatUnlocked(stats, e.target.value)) return;
+        settings.hat = e.target.value;
+        save();
+        audio.play('select');
     });
     $$('[data-action="rematch"]').forEach(b => b.addEventListener('click', () => startMatch(
-        game.tour ? 'tour' : game.daily ? 'daily' : game.mode === 'demo' || game.mode === 'tutorial' ? 'cpu' : game.mode,
+        game.tour ? 'tour' : game.daily ? 'daily' : game.survival ? 'survival' : game.mode === 'demo' || game.mode === 'tutorial' ? 'cpu' : game.mode,
     )));
     $('#lesson-skip').addEventListener('click', skipLesson);
     $('#pause-skip').addEventListener('click', skipLesson);
@@ -1315,10 +1426,7 @@ function bindUI() {
     const onMotion = e => { reducedMotion = e.matches; if (reducedMotion) { game.trail = []; game.flash = 0; game.shake = 0; game.freeze = 0; } };
     if (motionPreference.addEventListener) motionPreference.addEventListener('change', onMotion);
     else motionPreference.addListener(onMotion);
-    if (!isTouch()) {
-        $('#vibration').hidden = true;
-        $('.touch-pref').hidden = true;
-    }
+    if (!isTouch()) $('.touch-pref').hidden = true;
 
     const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
     const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -1355,6 +1463,7 @@ function resultText() {
     const r = game.result;
     if (!r) return '';
     if (r.mode === 'practice') return t().sharePractice(r.hits);
+    if (r.survival) return t().shareSurvival(r.survival.points, r.survival.level);
     if (r.daily) return t().shareDaily(r.daily.number, r.winner === 0, `${r.scores[0]}–${r.scores[1]}`, r.daily.deficit, t()[r.level]);
     const sets = r.format === 'bo3' ? `${r.sets[0]}–${r.sets[1]}` : `${r.scores[0]}–${r.scores[1]}`;
     const detail = r.format === 'bo3' ? r.setHistory.map(x => `${x[0]}–${x[1]}`).join(', ') : '';

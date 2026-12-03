@@ -19,6 +19,7 @@ const FILES = [
     './js/tutorial.js',
     './js/matchstats.js',
     './js/daily.js',
+    './js/hats.js',
     './icons/icon.svg',
     './icons/icon-192.png',
     './icons/icon-512.png',

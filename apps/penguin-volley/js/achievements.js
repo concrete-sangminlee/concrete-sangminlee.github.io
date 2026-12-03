@@ -24,6 +24,7 @@ export const ACHIEVEMENTS = [
     { id: 'graduate', goal: 1, value: s => s.tutorialsCompleted },
     { id: 'daily1', goal: 1, value: s => s.daily?.wins },
     { id: 'daily3', goal: 3, value: s => s.daily?.bestStreak },
+    { id: 'survival10', goal: 10, value: s => s.survivalBest },
 ];
 
 /** Ids earned now but not yet unlocked in `stats.achievements`. */

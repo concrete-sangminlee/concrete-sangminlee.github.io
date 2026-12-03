@@ -19,6 +19,31 @@ const LEVELS = {
 };
 export const AI_LEVELS = Object.keys(LEVELS);
 
+// Beyond Hard, for late Survival levels: steadier reads and choices, still with
+// a human reaction time (react 9 frames = 150 ms) and the same movement speed.
+const EXPERT = { replan: 2, noise: 3, attack: 1, dive: true, pick: 1, reach: 64, react: 9, serveRead: 0.95, powerHit: 0.75, swingError: 0, powerAim: 0.9 };
+const RAMP = [LEVELS.easy, LEVELS.normal, LEVELS.hard, EXPERT];
+export const SURVIVAL_STEP = 5; // Survival levels from one anchor to the next
+const FRAME_FIELDS = ['replan', 'react', 'swingError'];
+
+/**
+ * CPU settings for Survival level `level`: 1 is Easy, 6 Normal, 11 Hard and
+ * 16 or more Expert, blending the neighbouring anchors in between.
+ */
+export function aiConfigAt(level) {
+    const x = Math.min(RAMP.length - 1, Math.max(0, (Math.floor(level) - 1) / SURVIVAL_STEP));
+    const i = Math.min(RAMP.length - 2, Math.floor(x));
+    const f = x - i;
+    const a = RAMP[i];
+    const b = RAMP[i + 1];
+    const cfg = {};
+    for (const k of Object.keys(a)) {
+        cfg[k] = typeof a[k] === 'number' ? a[k] + (b[k] - a[k]) * f : (f < 0.5 ? a[k] : b[k]);
+        if (FRAME_FIELDS.includes(k)) cfg[k] = Math.round(cfg[k]);
+    }
+    return cfg;
+}
+
 const CONTACT_Y = GROUND - 80; // ball height where a standing penguin meets it
 const noRng = () => 0.5;
 const SPIKES = [
@@ -27,10 +52,11 @@ const SPIKES = [
 ];
 const POWER_AIMS = [{ down: true }, {}, { up: true }];
 
-export function createAI(side, level = 'normal', seed = 7) {
+/** `cfg` (optional) replaces the level's settings, e.g. aiConfigAt(n). */
+export function createAI(side, level = 'normal', seed = 7, cfg = null) {
     return {
         side,
-        cfg: LEVELS[level] || LEVELS.normal,
+        cfg: cfg || LEVELS[level] || LEVELS.normal,
         rng: makeRng(seed),
         timer: 0,
         plan: null,
