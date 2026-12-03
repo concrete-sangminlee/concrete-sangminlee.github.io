@@ -25,6 +25,9 @@ function padState(pad) {
 
 export function createInput({ isActive, onPadChange, bindings = DEFAULT_BINDINGS }) {
     const keys = [blank(), blank()];
+    // Keys pressed since the last read(): a tap shorter than one frame (fast
+    // fingers, or a slow frame on a weak phone) still counts once.
+    const tapped = [blank(), blank()];
     let map = codeMap(bindings);
     const touch = blank();
     const touchButtons = new Map();
@@ -43,6 +46,7 @@ export function createInput({ isActive, onPadChange, bindings = DEFAULT_BINDINGS
 
     function reset() {
         keys.forEach(clear);
+        tapped.forEach(clear);
         clear(touch);
         lastStart = false;
         touchUsed = false;
@@ -58,7 +62,9 @@ export function createInput({ isActive, onPadChange, bindings = DEFAULT_BINDINGS
 
     function setKey(code, down) {
         const slot = map.get(code);
-        if (slot) keys[slot[0]][slot[1]] = down;
+        if (!slot) return;
+        keys[slot[0]][slot[1]] = down;
+        if (down) tapped[slot[0]][slot[1]] = true;
     }
     addEventListener('keydown', e => {
         if (!map.has(e.code)) return;
@@ -162,9 +168,11 @@ export function createInput({ isActive, onPadChange, bindings = DEFAULT_BINDINGS
             return o;
         };
         const p = pads();
-        return merged
-            ? [any(keys[0], keys[1], touch, ...p), blank()]
-            : [any(keys[0], touch, p[0]), any(keys[1], p[1])];
+        const out = merged
+            ? [any(keys[0], keys[1], tapped[0], tapped[1], touch, ...p), blank()]
+            : [any(keys[0], tapped[0], touch, p[0]), any(keys[1], tapped[1], p[1])];
+        tapped.forEach(clear);
+        return out;
     }
 
     /** True once per press of Start on any pad. */
@@ -184,6 +192,7 @@ export function createInput({ isActive, onPadChange, bindings = DEFAULT_BINDINGS
         setBindings(next) {
             map = codeMap(next);
             keys.forEach(clear); // a key held while rebinding must not stay pressed
+            tapped.forEach(clear);
         },
         get touchUsed() { return touchUsed; },
         get padCount() { return pads().length; },
