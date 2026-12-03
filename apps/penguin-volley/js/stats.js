@@ -1,8 +1,11 @@
 // Versioned local records (this browser only): results against each CPU
 // level and format, win streaks, rally/spike totals, engagement counts,
-// completed CPU tours, and unlocked achievements (id -> YYYY-MM-DD).
+// completed CPU tours and tutorials, daily-challenge results, and unlocked
+// achievements (id -> YYYY-MM-DD).
+import { previousDay } from './daily.js';
+
 const KEY = 'penguin-volley-stats';
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const LEVELS = ['easy', 'normal', 'hard'];
 
 const nonnegative = value => Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
@@ -33,7 +36,25 @@ function empty() {
         highlightsViewed: 0,
         shares: 0,
         toursCompleted: 0,
+        tutorialsCompleted: 0,
+        daily: emptyDaily(),
         achievements: {},
+    };
+}
+
+function emptyDaily() {
+    return { wins: 0, streak: 0, bestStreak: 0, lastWin: null, lastPlayed: null };
+}
+
+const dayOrNull = value => (typeof value === 'string' && DAY.test(value) ? value : null);
+function normalizeDaily(value) {
+    const source = isObject(value) ? value : {};
+    return {
+        wins: nonnegative(source.wins),
+        streak: nonnegative(source.streak),
+        bestStreak: nonnegative(source.bestStreak),
+        lastWin: dayOrNull(source.lastWin),
+        lastPlayed: dayOrNull(source.lastPlayed),
     };
 }
 
@@ -57,6 +78,8 @@ function normalizeStats(value) {
         highlightsViewed: nonnegative(source.highlightsViewed),
         shares: nonnegative(source.shares),
         toursCompleted: nonnegative(source.toursCompleted),
+        tutorialsCompleted: nonnegative(source.tutorialsCompleted),
+        daily: normalizeDaily(source.daily),
         achievements: achievements(source.achievements),
     };
 }
@@ -113,6 +136,8 @@ export function recordMatch(stats, {
         stats.spikes += nonnegative(spikes);
     } else if (mode === '2p') {
         stats.matches2p++;
+    } else if (mode === 'daily') {
+        stats.spikes += nonnegative(spikes);
     }
     const rally = nonnegative(longestRally);
     if (rally > stats.longestRally) {
@@ -161,6 +186,40 @@ export function recordTourComplete(stats) {
     stats.toursCompleted++;
     store(stats);
     return stats;
+}
+
+export function recordTutorialComplete(stats) {
+    stats = normalizeMutable(stats);
+    stats.tutorialsCompleted++;
+    store(stats);
+    return stats;
+}
+
+/**
+ * Record a daily-challenge result for day `id`. Only the first win of a day
+ * counts; the streak continues when the previous win was the day before.
+ * Returns { stats, firstWin }.
+ */
+export function recordDaily(stats, id, won) {
+    stats = normalizeMutable(stats);
+    const d = stats.daily;
+    d.lastPlayed = id;
+    let firstWin = false;
+    if (won && d.lastWin !== id) {
+        firstWin = true;
+        d.wins++;
+        d.streak = d.lastWin === previousDay(id) ? d.streak + 1 : 1;
+        d.bestStreak = Math.max(d.bestStreak, d.streak);
+        d.lastWin = id;
+    }
+    store(stats);
+    return { stats, firstWin };
+}
+
+/** Daily streak still alive on day `today` (won today or yesterday). */
+export function currentDailyStreak(stats, today) {
+    const d = stats.daily;
+    return d.lastWin === today || d.lastWin === previousDay(today) ? d.streak : 0;
 }
 
 /** Mark `ids` unlocked today (local date). Already unlocked ids keep their date. */

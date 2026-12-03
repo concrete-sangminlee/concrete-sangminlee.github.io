@@ -5,7 +5,10 @@ import { createRenderer } from './render.js';
 import { createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { STRINGS, detectLang } from './i18n.js';
-import { loadStats, recordMatch, recordPractice, recordPerfectHits, recordHighlightViewed, recordShare, recordTourComplete, unlockAchievements, resetStats, LEVELS } from './stats.js';
+import { loadStats, recordMatch, recordPractice, recordPerfectHits, recordHighlightViewed, recordShare, recordTourComplete, recordTutorialComplete, recordDaily, currentDailyStreak, unlockAchievements, resetStats, LEVELS } from './stats.js';
+import { LESSONS, startLesson, stepLesson, lessonTarget } from './tutorial.js';
+import { createMatchStats, startRallyStats, countEvent, countPoint, MATCH_STAT_ROWS } from './matchstats.js';
+import { dailyChallenge, dayId } from './daily.js';
 import { ACHIEVEMENTS, newlyEarned, achievementProgress } from './achievements.js';
 
 const STORE = 'penguin-volley';
@@ -63,7 +66,7 @@ const renderer = createRenderer(canvas);
 const audio = createAudio();
 audio.enabled = settings.sound;
 const input = createInput({
-    isActive: () => game.phase === 'play' || game.phase === 'ready',
+    isActive: () => game.phase === 'play' || game.phase === 'ready' || LESSON_PHASES.has(game.phase),
     onPadChange: (pad, on) => toast(on ? t().padOn : t().padOff),
 });
 
@@ -108,6 +111,12 @@ const game = {
     highlight: null,
     replayState: null,
     tour: null,       // { stage, done } during a CPU tour match
+    daily: null,      // today's challenge during a daily match
+    tutorial: null,   // { passed: lesson ids, skipped } during the tutorial
+    lesson: null,     // current lesson attempt (tutorial.js)
+    lessonOutcome: null,
+    lessonBallDown: false,
+    matchStats: createMatchStats(),
     feats: { comeback: false, deuceSet: false },
     setTrail: 0,      // largest deficit of player 1 in the current set
     setDeuce: false,  // the current set reached deuce
@@ -115,13 +124,19 @@ const game = {
     pausedEvent: null,
 };
 
-const matchLevel = () => (game.tour ? TOUR[game.tour.stage] : settings.level);
+const matchLevel = () => (game.daily ? game.daily.level : game.tour ? TOUR[game.tour.stage] : settings.level);
+// The daily challenge brings its own rules and target; other matches use the settings.
+const matchRules = () => (game.daily ? game.daily.rules : settings.rules);
+const matchPoints = () => (game.daily ? game.daily.points : settings.points);
+const LESSON_PHASES = new Set(['lessonIntro', 'lesson', 'lessonResult']);
+const scoredMode = () => game.mode === 'cpu' || game.mode === '2p';
 
 function resetForRally(server) {
     resetRally(game.world, server);
     placeServe(game.world, server);
     game.rallyReplay = [];
     game.rallyHighlight = 0;
+    startRallyStats(game.matchStats, server);
     const seed = (Math.random() * 1e9) | 0;
     if (game.mode === 'demo') game.ais = [createAI(0, 'normal', seed), createAI(1, 'normal', seed ^ 0x5bd1e995)];
     else if (game.mode === 'cpu') game.ais = [null, createAI(1, matchLevel(), seed)];
@@ -131,6 +146,9 @@ function resetForRally(server) {
 function startDemo() {
     game.mode = 'demo';
     game.tour = null;
+    game.daily = null;
+    game.tutorial = null;
+    game.lesson = null;
     game.world = createWorld((Math.random() * 1e9) | 0, 0);
     resetForRally(0);
     launchServe(game.world, 0, aiServeInput(game.ais[0], game.world));
@@ -156,7 +174,10 @@ function startDemo() {
 function startMatch(mode) {
     input.reset();
     game.tour = mode === 'tour' ? { stage: settings.tourStage, done: false } : null;
-    if (mode === 'tour') mode = 'cpu';
+    game.daily = mode === 'daily' ? dailyChallenge() : null;
+    game.tutorial = mode === 'tutorial' ? { passed: [], skipped: 0 } : null;
+    game.lesson = null;
+    if (mode === 'tour' || mode === 'daily') mode = 'cpu';
     game.mode = mode;
     returnFocus = null;
     game.world = createWorld((Math.random() * 1e9) | 0, 0);
@@ -177,7 +198,8 @@ function startMatch(mode) {
     game.setHistory = [];
     game.setNumber = 1;
     game.setWinner = -1;
-    game.format = mode === 'practice' ? 'single' : settings.format;
+    game.format = mode === 'practice' || mode === 'tutorial' || game.daily ? 'single' : settings.format;
+    game.matchStats = createMatchStats();
     game.result = null;
     game.perfectHits = 0;
     game.rallyReplay = [];
@@ -191,10 +213,19 @@ function startMatch(mode) {
     game.feats = { comeback: false, deuceSet: false };
     game.setTrail = 0;
     game.setDeuce = false;
-    settings.matchesStarted++;
+    if (game.daily) {
+        game.scores = [...game.daily.start];
+        game.setTrail = game.scores[1] - game.scores[0];
+    }
+    if (mode !== 'tutorial') settings.matchesStarted++;
     save();
-    resetForRally(0);
-    readyPhase(80, true);
+    $('#lesson-skip').hidden = mode !== 'tutorial';
+    if (mode === 'tutorial') {
+        beginLesson(0);
+    } else {
+        resetForRally(0);
+        readyPhase(80, true);
+    }
     showOverlay(null);
     document.body.classList.add('is-playing');
     document.activeElement?.blur?.();
@@ -216,17 +247,19 @@ function setPhase(phase, timer = 0, message = null, hint = null) {
 function readyPhase(frames, opening = false) {
     const a = game.scores[0];
     const b = game.scores[1];
-    const competitive = settings.rules === 'competitive' && game.mode !== 'practice';
-    const deuce = competitive && a >= settings.points - 1 && b >= settings.points - 1 && a === b;
+    const competitive = matchRules() === 'competitive' && game.mode !== 'practice';
+    const deuce = competitive && a >= matchPoints() - 1 && b >= matchPoints() - 1 && a === b;
     // A side has set point when its next point would win the set; in Arcade
     // both sides can have it at once (for example 14-14 to 15).
     const scoring = game.mode !== 'practice';
     const setPointFor = side => scoring && wonSet(side, game.scores[side] + 1);
     const matchPoint = [0, 1].some(side => setPointFor(side) && (game.format === 'single' || game.sets[side] === 1));
     const setPoint = !matchPoint && [0, 1].some(setPointFor);
-    const hint = opening && game.showHints ? hintText() : null;
+    let hint = opening && game.showHints ? hintText() : null;
+    if (opening && game.daily) hint = [dailyBrief(), ...(hint ? [].concat(hint) : [])];
     if (deuce) game.setDeuce = true;
-    const ready = opening && game.tour ? t().tourStage(game.tour.stage + 1, t()[matchLevel()]) : t().ready;
+    const ready = opening && game.daily ? t().dailyTitle(game.daily.number)
+        : opening && game.tour ? t().tourStage(game.tour.stage + 1, t()[matchLevel()]) : t().ready;
     game.lastEvent = 'ready';
     setPhase('ready', frames + (hint ? 50 : 0), deuce ? t().deuce : matchPoint ? t().matchPoint : setPoint ? t().setPoint : ready, hint);
     announce();
@@ -246,14 +279,20 @@ function hintText() {
 }
 
 const labels = () => {
-    if (game.mode === 'cpu') return [t().p1, game.tour ? `${t().cpu} · ${t()[matchLevel()]}` : t().cpu];
+    if (game.mode === 'cpu') return [t().p1, game.tour || game.daily ? `${t().cpu} · ${t()[matchLevel()]}` : t().cpu];
     if (game.mode === 'practice') return [t().hits, t().attempts];
     return [t().p1, t().p2];
 };
-const maxTouches = () => settings.rules === 'competitive' && game.mode !== 'demo' && game.mode !== 'practice' ? 3 : 0;
+const maxTouches = () => matchRules() === 'competitive' && scoredMode() ? 3 : 0;
 /** Has `side` won the set with `score` points (default: its current score)? */
-const wonSet = (side, score = game.scores[side]) => score >= settings.points
-    && (settings.rules !== 'competitive' || score - game.scores[1 - side] >= 2);
+const wonSet = (side, score = game.scores[side]) => score >= matchPoints()
+    && (matchRules() !== 'competitive' || score - game.scores[1 - side] >= 2);
+
+function dailyBrief() {
+    const s = t();
+    const d = game.daily;
+    return s.dailyBrief(s[d.level], s[d.rules], d.start[0], d.start[1], d.points);
+}
 
 function nextTarget() {
     const centers = [480, 600, 720];
@@ -300,6 +339,7 @@ function step() {
         const controls = game.mode === 'practice' ? [NO_INPUT, NO_INPUT] : inputs();
         const res = stepWorld(game.world, controls, { maxTouches: maxTouches(), allowContacts: game.mode !== 'practice' });
         res.events.forEach(onEvent);
+        if (scoredMode()) res.events.forEach(e => countEvent(game.matchStats, e, game.world));
         updateTrail();
         captureRallyFrame();
         if (res.scorer >= 0) {
@@ -325,6 +365,35 @@ function step() {
                 game.trail = [];
                 readyPhase(50);
             }
+        }
+        break;
+    case 'lessonIntro':
+        if (--game.timer <= 0) {
+            game.lastEvent = 'lesson';
+            setPhase('lesson');
+            announce();
+        }
+        break;
+    case 'lesson': {
+        const res = stepLesson(game.lesson, game.world, input.read(true)[0]);
+        res.events.forEach(onEvent);
+        updateTrail();
+        if (res.result) lessonDone(res.result, res.note);
+        break;
+    }
+    case 'lessonResult':
+        // Let a launched ball finish its flight; then hold it where it landed.
+        if (!game.lessonBallDown) {
+            const res = stepWorld(game.world, [NO_INPUT, NO_INPUT], { allowContacts: false });
+            res.events.filter(e => e.type === 'net' || e.type === 'wall').forEach(onEvent);
+            if (res.scorer >= 0) game.lessonBallDown = true;
+        } else {
+            stepPlayersOnly([NO_INPUT, NO_INPUT]);
+        }
+        updateTrail();
+        if (--game.timer <= 0) {
+            if (game.lessonOutcome === 'pass') beginLesson(game.lesson.index + 1);
+            else beginLesson(game.lesson.index);
         }
         break;
     case 'over':
@@ -390,6 +459,82 @@ function onPracticeLanding() {
     game.lastEvent = hit ? 'targetHit' : 'targetMiss';
     game.winner = p.attempts >= p.total ? 0 : -1;
     setPhase('point', hit ? 65 : 55, hit ? t().targetHit : t().targetMiss);
+    announce();
+}
+
+// ------------------------------------------------------------------ tutorial
+function lessonKeys() {
+    const k = t().lessonKeys;
+    if (isTouch() || input.touchUsed) return k.touch;
+    if (input.padCount > 0) return k.pad;
+    return k.keys;
+}
+
+const lessonInstruction = () => t().lessonText[LESSONS[game.lesson.index].id](lessonKeys());
+
+function beginLesson(index) {
+    if (index >= LESSONS.length) {
+        finishTutorial();
+        return;
+    }
+    input.reset();
+    game.lesson = startLesson(game.world, index);
+    game.trail = [];
+    game.lessonOutcome = null;
+    game.lessonBallDown = false;
+    game.lastEvent = 'lesson';
+    setPhase('lessonIntro', 80, t().lessons[game.lesson.id], lessonInstruction());
+    announce();
+}
+
+function lessonDone(result, note) {
+    const s = t();
+    const { id, index } = game.lesson;
+    const kind = LESSONS[index].kind;
+    let message;
+    let hint = null;
+    if (result === 'pass') {
+        if (!game.tutorial.passed.includes(id)) game.tutorial.passed.push(id);
+        message = note === 'perfect' ? s.lessonPerfect : s.lessonPass;
+        hint = typeof s.lessonNotes[note] === 'string' ? s.lessonNotes[note] : null;
+        audio.play('achievement');
+        buzz(25);
+        game.lastEvent = 'lessonPass';
+    } else {
+        message = s.lessonFail;
+        hint = note === 'wrong' ? s.lessonNotes.wrong[id] : s.lessonNotes[note] || null;
+        audio.play('net');
+        game.lastEvent = 'lessonFail';
+    }
+    game.lessonOutcome = result;
+    // Only a ball still in flight keeps moving during the feedback.
+    game.lessonBallDown = note === 'down' || !(kind === 'ball' || (kind === 'serve' && result === 'pass'));
+    setPhase('lessonResult', result === 'pass' ? 85 : 75, message, hint);
+    announce();
+}
+
+function skipLesson() {
+    if (game.mode !== 'tutorial' || !game.lesson) return;
+    if (game.phase === 'paused') resume();
+    if (!game.tutorial.passed.includes(game.lesson.id)) game.tutorial.skipped++;
+    beginLesson(game.lesson.index + 1);
+}
+
+function finishTutorial() {
+    const tut = game.tutorial;
+    const passedAll = LESSONS.every(l => tut.passed.includes(l.id));
+    if (passedAll) stats = recordTutorialComplete(stats);
+    const notes = passedAll ? [] : [t().tutorialSkipped(LESSONS.length - tut.passed.length)];
+    notes.push(...unlockEarned(null));
+    $('#over-record').textContent = notes.join('\n');
+    $('#lesson-skip').hidden = true;
+    game.winner = 0;
+    game.result = null;
+    game.highlight = null;
+    game.lastEvent = 'lessonPass';
+    setPhase('over');
+    renderRecords();
+    showOverlay('over');
     announce();
 }
 
@@ -561,6 +706,7 @@ function onPoint(scorer, reason = 'ground') {
     game.pointReason = reason;
     game.lastEvent = reason === 'touchFault' ? 'touchFault' : 'point';
     game.longestRally = Math.max(game.longestRally, game.rallyTouches);
+    countPoint(game.matchStats, scorer, reason);
     rememberHighlight(scorer, reason);
     game.rallyTouches = 0;
 
@@ -595,9 +741,9 @@ function onPoint(scorer, reason = 'ground') {
 
 function finishMatch() {
     const res = recordMatch(stats, {
-        mode: game.mode,
+        mode: game.daily ? 'daily' : game.mode, // daily matches start behind: not in level records
         level: matchLevel(),
-        rules: settings.rules,
+        rules: matchRules(),
         format: game.format,
         won: game.winner === 0,
         longestRally: game.longestRally,
@@ -609,8 +755,9 @@ function finishMatch() {
         mode: game.mode,
         winner: game.winner,
         format: game.format,
-        rules: settings.rules,
+        rules: matchRules(),
         scores: [...game.scores],
+        daily: game.daily ? { number: game.daily.number, deficit: game.daily.start[1] - game.daily.start[0] } : null,
         sets: [...game.sets],
         setHistory: game.setHistory.map(x => [...x]),
         level: matchLevel(),
@@ -620,6 +767,12 @@ function finishMatch() {
     });
     const notes = [];
     if (game.tour) notes.push(advanceTour(game.winner === 0));
+    if (game.daily) {
+        const won = game.winner === 0;
+        const daily = recordDaily(stats, game.daily.id, won);
+        stats = daily.stats;
+        notes.push(!won ? t().dailyLost : daily.firstWin ? t().dailyWon(currentDailyStreak(stats, game.daily.id)) : t().dailyAgain);
+    }
     if (res.newBest.includes('rally')) notes.push(t().newRecordRally(stats.longestRally));
     if (res.newBest.includes('streak')) notes.push(t().newRecordStreak(stats.bestStreak));
     notes.push(...unlockEarned({
@@ -633,6 +786,7 @@ function finishMatch() {
     $('#over-record').textContent = notes.join('\n');
     renderRecords();
     applyTourButton();
+    applyDailyButton();
 }
 
 /** Save tour progress after a tour match; returns the note for the result screen. */
@@ -669,9 +823,43 @@ function unlockEarned(match = null) {
 function rematchLabel() {
     const s = t();
     const tour = game.tour;
+    if (game.mode === 'tutorial') return s.vsCpu;
+    if (game.daily) return game.winner === 0 ? s.rematch : s.tryAgain;
     if (!tour) return s.rematch;
     if (tour.done) return s.tourAgain;
     return game.winner === 0 ? s.tourNext(s[TOUR[tour.stage + 1]]) : s.tryAgain;
+}
+
+function applyDailyButton() {
+    const s = t();
+    const done = stats.daily.lastWin === dayId();
+    const btn = $('#daily-btn');
+    btn.textContent = done ? s.dailyDone : s.daily;
+    if (done) btn.setAttribute('aria-label', s.dailyDoneLabel);
+    else btn.removeAttribute('aria-label');
+}
+
+function renderMatchStats() {
+    const s = t();
+    const box = $('#match-stats');
+    box.hidden = !scoredMode();
+    if (box.hidden) return;
+    box.open = !matchMedia('(max-height: 620px)').matches;
+    const names = labels();
+    $('#stat-h0').textContent = names[0];
+    $('#stat-h1').textContent = names[1];
+    $('#stat-body').replaceChildren(...MATCH_STAT_ROWS.map(key => {
+        const tr = document.createElement('tr');
+        const th = document.createElement('th');
+        th.scope = 'row';
+        th.textContent = s[`stat${key[0].toUpperCase()}${key.slice(1)}`];
+        tr.append(th, ...game.matchStats.sides.map(side => {
+            const td = document.createElement('td');
+            td.textContent = String(side[key]);
+            return td;
+        }));
+        return tr;
+    }));
 }
 
 function applyTourButton() {
@@ -742,8 +930,10 @@ function frame(now) {
     const displayScores = replayFrame?.scores || (game.mode === 'practice' && game.practice ? [game.practice.hits, game.practice.attempts] : game.scores);
     const displaySets = replayFrame?.sets || game.sets;
     const showRally = game.phase === 'play' && (game.mode === 'cpu' || game.mode === '2p') && game.rallyTouches >= RALLY_SHOWN;
+    const lessonDef = game.mode === 'tutorial' && game.lesson ? LESSONS[game.lesson.index] : null;
+    const lessonBall = lessonDef?.kind === 'ball' && game.phase === 'lesson';
     let guide = null;
-    if (settings.guide && inMatch && game.phase === 'play' && (b.vx || b.vy)) {
+    if ((lessonBall || (settings.guide && inMatch && game.phase === 'play')) && (b.vx || b.vy)) {
         const land = predictLanding(b);
         if (land) guide = land;
     }
@@ -757,16 +947,18 @@ function frame(now) {
         squash: game.phase === 'point' && game.messageAge < 14 ? 1 - game.messageAge / 14 : 0,
         guide,
         reducedMotion,
-        scores: inMatch ? displayScores : null,
+        scores: inMatch && !lessonDef ? displayScores : null,
         sets: game.format === 'bo3' ? displaySets : null,
         setNumber: replayFrame?.setNumber ?? game.setNumber,
         labels: labels(),
         server: inMatch && game.phase !== 'over' ? (replayFrame?.server ?? game.server) : -1,
-        phase: game.phase,
+        phase: lessonDef?.kind === 'serve' && game.phase === 'lesson' ? 'serve' : game.phase,
         maxTouches: maxTouches(),
-        target: game.mode === 'practice' ? game.target : null,
+        target: game.mode === 'practice' ? game.target : lessonDef && game.phase !== 'lessonResult' ? lessonTarget(game.lesson) : null,
+        hideBall: !!lessonDef && (lessonDef.kind === 'move' || lessonDef.kind === 'jump'),
+        banner: lessonDef && game.phase === 'lesson' ? { title: t().lessonStep(game.lesson.index + 1, LESSONS.length, t().lessons[lessonDef.id]), text: lessonInstruction() } : null,
         message: game.phase === 'paused' || game.phase === 'replay' ? null : game.message,
-        hint: game.phase === 'ready' ? game.hint : null,
+        hint: game.phase === 'ready' || game.phase === 'lessonIntro' || game.phase === 'lessonResult' ? game.hint : null,
         messageAge: game.messageAge,
         rallyLabel: showRally ? t().rally(game.rallyTouches) : null,
         rallyRecord: showRally && stats.longestRally >= RALLY_SHOWN && game.rallyTouches > stats.longestRally,
@@ -820,11 +1012,11 @@ let updateWorker = null;
 let reloadForUpdate = false;
 
 const dialogNames = new Set(['pause', 'over', 'install-help']);
-const focusable = root => [...root.querySelectorAll('button:not([hidden]):not([disabled]), [href], [tabindex]:not([tabindex="-1"])')]
+const focusable = root => [...root.querySelectorAll('button:not([hidden]):not([disabled]), summary, [href], [tabindex]:not([tabindex="-1"])')]
     .filter(el => !el.closest('[hidden]'));
 
 function setGameplayInert(on) {
-    [canvas, $('#pause-btn'), $('.hud-right'), $('#touch')].forEach(el => { if (el) el.inert = on; });
+    [canvas, $('#pause-btn'), $('.hud-right'), $('#touch'), $('#lesson-skip')].forEach(el => { if (el) el.inert = on; });
 }
 
 function showOverlay(name) {
@@ -836,17 +1028,24 @@ function showOverlay(name) {
     document.body.classList.toggle('is-playing', !name || name === 'pause');
     if (name === 'over') {
         const w = game.winner;
-        $('#over-title').textContent = game.mode === 'practice' ? t().practiceComplete
+        $('#over-title').textContent = game.mode === 'tutorial' ? t().tutorialComplete
+            : game.mode === 'practice' ? t().practiceComplete
             : game.mode === 'cpu' ? (w === 0 ? t().youWin : t().youLose)
                 : t().wins(labels()[w]);
-        $('#over-score').textContent = game.mode === 'practice' ? `${game.practice.hits} / ${game.practice.total}`
+        $('#over-score').textContent = game.mode === 'tutorial' ? `${game.tutorial.passed.length} / ${LESSONS.length}`
+            : game.mode === 'practice' ? `${game.practice.hits} / ${game.practice.total}`
             : game.format === 'bo3' ? `${game.sets[0]} : ${game.sets[1]}` : `${game.scores[0]} : ${game.scores[1]}`;
-        $('#over-detail').textContent = game.format === 'bo3' ? game.setHistory.map((x, i) => `${i + 1}: ${x[0]}–${x[1]}`).join(' · ') : '';
+        $('#over-detail').textContent = game.format === 'bo3' ? game.setHistory.map((x, i) => `${i + 1}: ${x[0]}–${x[1]}`).join(' · ')
+            : game.daily ? t().dailyTitle(game.daily.number) : '';
+        renderMatchStats();
         $('#replay').hidden = !game.highlight?.frames.length;
         $('#share').hidden = !game.result;
         $('#rematch').textContent = rematchLabel();
     }
-    if (activeDialog) requestAnimationFrame(() => focusable(activeDialog)[0]?.focus());
+    // Focus after layout. The dialog may already be closed by then (a quick
+    // click on Play again), so check it is still the open one.
+    const dialog = activeDialog;
+    if (dialog) requestAnimationFrame(() => { if (activeDialog === dialog) focusable(dialog)[0]?.focus(); });
 }
 
 function pause() {
@@ -856,6 +1055,7 @@ function pause() {
     game.phase = 'paused';
     game.lastEvent = 'paused';
     input.reset();
+    $('#pause-skip').hidden = game.mode !== 'tutorial';
     showOverlay('pause');
     announce();
 }
@@ -875,6 +1075,7 @@ function resume() {
 function toMenu() {
     startDemo();
     game.whistle = 0;
+    $('#lesson-skip').hidden = true;
     document.body.classList.remove('is-replay');
     $('#replay-skip').hidden = true;
     $('#replay-badge').hidden = true;
@@ -934,6 +1135,7 @@ function renderRecords() {
         s.recPractice(stats.practiceBest),
         s.recPerfect(stats.perfectHits),
         s.recTours(stats.toursCompleted),
+        s.recDaily(stats.daily.wins, currentDailyStreak(stats, dayId()), stats.daily.bestStreak),
     ].map(text => {
         const li = document.createElement('li');
         li.textContent = text;
@@ -1011,6 +1213,7 @@ function applyText() {
     document.querySelector('meta[name="theme-color"]').content = colors[settings.theme];
     $('#rules-help').textContent = settings.rules === 'competitive' ? s.rulesCompetitiveHelp : s.rulesArcadeHelp;
     applyTourButton();
+    applyDailyButton();
     $('#rematch').textContent = rematchLabel();
     const fs = !!document.fullscreenElement;
     $$('[data-action="fullscreen"]').forEach(b => {
@@ -1058,7 +1261,11 @@ function bindUI() {
     $('#rec-reset').addEventListener('click', () => {
         if (confirm(t().recResetConfirm)) { stats = resetStats(); renderRecords(); }
     });
-    $$('[data-action="rematch"]').forEach(b => b.addEventListener('click', () => startMatch(game.tour ? 'tour' : game.mode === 'demo' ? 'cpu' : game.mode)));
+    $$('[data-action="rematch"]').forEach(b => b.addEventListener('click', () => startMatch(
+        game.tour ? 'tour' : game.daily ? 'daily' : game.mode === 'demo' || game.mode === 'tutorial' ? 'cpu' : game.mode,
+    )));
+    $('#lesson-skip').addEventListener('click', skipLesson);
+    $('#pause-skip').addEventListener('click', skipLesson);
     $$('[data-action="menu"]').forEach(b => b.addEventListener('click', toMenu));
     $$('[data-action="resume"]').forEach(b => b.addEventListener('click', resume));
     $('#replay').addEventListener('click', startReplay);
@@ -1148,6 +1355,7 @@ function resultText() {
     const r = game.result;
     if (!r) return '';
     if (r.mode === 'practice') return t().sharePractice(r.hits);
+    if (r.daily) return t().shareDaily(r.daily.number, r.winner === 0, `${r.scores[0]}–${r.scores[1]}`, r.daily.deficit, t()[r.level]);
     const sets = r.format === 'bo3' ? `${r.sets[0]}–${r.sets[1]}` : `${r.scores[0]}–${r.scores[1]}`;
     const detail = r.format === 'bo3' ? r.setHistory.map(x => `${x[0]}–${x[1]}`).join(', ') : '';
     if (r.mode === 'cpu') return t().shareCpu(r.winner === 0, sets, detail);

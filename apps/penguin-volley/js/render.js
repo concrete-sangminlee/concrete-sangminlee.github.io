@@ -47,7 +47,7 @@ export function createRenderer(canvas) {
         if (s.phase === 'serve') drawServeAim(ctx, s.world.ball, s.server, animT);
         drawNet(ctx);
         const b = s.world.ball;
-        drawShadow(ctx, b.x, b.y);
+        if (!s.hideBall) drawShadow(ctx, b.x, b.y);
         s.world.players.forEach(p => drawShadow(ctx, p.x, p.y - 40, 34));
         s.world.players.forEach(p => drawPenguin(ctx, p, animT, s.poses?.[p.side]));
         drawParticles(ctx, s.particles);
@@ -59,6 +59,7 @@ export function createRenderer(canvas) {
             if (s.maxTouches) drawTouches(ctx, s.world.ball, s.maxTouches, !!s.sets, ink);
         }
         if (s.rallyLabel) drawRally(ctx, s.rallyLabel, s.rallyRecord);
+        if (s.banner) drawBanner(ctx, s.banner);
         if (s.message) drawMessage(ctx, s.message, s.messageAge, s.hint);
         if (s.flash > 0) {
             ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -516,9 +517,10 @@ function drawMessage(g, text, age = 30, hint = null) {
     g.fillStyle = '#ffffff';
     g.fillText(text, 0, 0);
     if (hint) {
-        // Controls reminder for the first matches: one line per player.
+        // Controls reminder (one line per player), daily brief or lesson
+        // instructions; long lines wrap to stay inside the court.
         g.font = `700 17px ${FONT}`;
-        const lines = Array.isArray(hint) ? hint : [hint];
+        const lines = (Array.isArray(hint) ? hint : [hint]).flatMap(l => wrap(g, l, 600));
         const w = Math.max(...lines.map(l => g.measureText(l).width)) + 32;
         const h = lines.length * 26 + 14;
         g.fillStyle = 'rgba(31, 42, 60, 0.82)';
@@ -527,6 +529,45 @@ function drawMessage(g, text, age = 30, hint = null) {
         g.fillStyle = '#ffffff';
         lines.forEach((l, i) => g.fillText(l, 0, 42 + 20 + i * 26));
     }
+    g.restore();
+}
+
+/** Split `text` into lines no wider than `max` with the current font. */
+function wrap(g, text, max) {
+    const lines = [];
+    let line = '';
+    for (const word of text.split(' ')) {
+        const next = line ? `${line} ${word}` : word;
+        if (line && g.measureText(next).width > max) {
+            lines.push(line);
+            line = word;
+        } else {
+            line = next;
+        }
+    }
+    if (line) lines.push(line);
+    return lines;
+}
+
+/** Tutorial instructions at the top of the court while a lesson runs. */
+function drawBanner(g, { title, text }) {
+    const MAX = 520;
+    g.save();
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = `600 16px ${FONT}`;
+    const lines = wrap(g, text, MAX);
+    const w = Math.min(MAX, Math.max(...lines.map(l => g.measureText(l).width))) + 36;
+    const h = 30 + lines.length * 21 + 8;
+    g.fillStyle = 'rgba(31, 42, 60, 0.84)';
+    roundRect(g, W / 2 - w / 2, 12, w, h, 12);
+    g.fill();
+    g.fillStyle = '#ffcc33';
+    g.font = `800 13px ${FONT}`;
+    g.fillText(title, W / 2, 30);
+    g.fillStyle = '#ffffff';
+    g.font = `600 16px ${FONT}`;
+    lines.forEach((l, i) => g.fillText(l, W / 2, 52 + i * 21));
     g.restore();
 }
 

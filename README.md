@@ -61,11 +61,11 @@ Pretendard is self-hosted and subset to the site's own text at build time (`lib/
 | `scripts/maintenance.js` | weekly report (see below) |
 | `apps/<name>/` | static apps, copied as-is to `/<name>/`; not checked by `npm run check`. A `service-worker.js` containing `__APP_VERSION__` gets a hash of the app's files |
 | `apps/sequence-arena/` | bundle synced from its own source |
-| `apps/penguin-volley/` | Penguin Volley, written here: plain ES modules, no build step, no image or sound files (canvas drawing, Web Audio). Arcade/competitive rules, controlled serves, serve practice, single/best-of-3 matches, timed power hits, highlight replay, three arenas, CPU levels and a three-stage CPU tour, achievements, a live rally counter, same-keyboard 2P, gamepads, handed mobile controls, local records/sharing, haptics, offline PWA. `js/physics.js` (deterministic, 60 Hz) and `js/ai.js` (CPU) have no DOM dependencies |
+| `apps/penguin-volley/` | Penguin Volley, written here: plain ES modules, no build step, no image or sound files (canvas drawing, Web Audio). Arcade/competitive rules, controlled serves, serve practice, single/best-of-3 matches, timed power hits, highlight replay, three arenas, CPU levels and a three-stage CPU tour, a daily challenge, a seven-lesson tutorial, achievements, match stats, a live rally counter, same-keyboard 2P, gamepads, handed mobile controls, local records/sharing, haptics, offline PWA. `js/physics.js` (deterministic, 60 Hz), `js/ai.js` (CPU) and the game-rule modules have no DOM dependencies; `npm test` runs `scripts/penguin-volley.test.mjs` on them |
 
 ## CI
 
-- **Pull requests** (`check.yml`): build, `npm run check`, render, and Lighthouse on six pages: accessibility, best practices and SEO must be 100 (SEO not checked for the noindex statements), CLS at most 0.1; performance below 90 warns. Scores appear in the job summary. The PDFs and the whole built site are attached to the run.
+- **Pull requests** (`check.yml`): `npm test` (Penguin Volley game logic), build, `npm run check`, render, and Lighthouse on six pages: accessibility, best practices and SEO must be 100 (SEO not checked for the noindex statements), CLS at most 0.1; performance below 90 warns. Scores appear in the job summary. The PDFs and the whole built site are attached to the run.
 - **Push to `master`** (`deploy.yml`): build, check, render, deploy to GitHub Pages.
 - **Mondays** (`maintenance.yml`): lists works on ORCID that are missing from `publications.yml` and dead external links, in an issue titled "Site maintenance report". The issue closes itself when everything is clean. Run it any time from the Actions tab.
 

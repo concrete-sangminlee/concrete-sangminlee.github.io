@@ -64,7 +64,10 @@ export function createInput({ isActive, onPadChange }) {
     }
     addEventListener('keydown', e => {
         if (!GAME_KEYS.has(e.code)) return;
-        if (isActive() && !e.target.closest?.('button, input, select, a')) e.preventDefault();
+        // While playing, Space and Enter belong to the game, also when a HUD
+        // button (pause, skip) still has focus from a click; only dialogs keep
+        // their usual keyboard behaviour.
+        if (isActive() && !e.target.closest?.('.overlay')) e.preventDefault();
         if (!e.repeat) setKey(e.code, true);
     });
     addEventListener('keyup', e => setKey(e.code, false));

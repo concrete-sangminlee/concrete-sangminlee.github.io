@@ -25,6 +25,9 @@ jobs:
 
       - run: npm ci
 
+      # Penguin Volley logic: physics, CPU levels, tutorial lessons, records.
+      - run: npm test
+
       - run: npm run build
 
       - run: npm run check

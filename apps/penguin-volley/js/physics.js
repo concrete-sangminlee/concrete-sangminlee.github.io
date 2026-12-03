@@ -387,6 +387,18 @@ export function standingHitVelocity(side, inp, grade = 'good', ball) {
     return { vx: toNet * full * 0.55 * Math.cos(r), vy: -full * 0.55 * Math.sin(r) };
 }
 
+const AUTO_SPIKES = [{ down: true }, {}, { up: true }];
+
+/** Keys for a one-thumb spike from ball position `b`: the first that lands across the net. */
+export function autoSpikeKeys(side, b) {
+    for (const keys of AUTO_SPIKES) {
+        const v = spikeVelocity(side, keys);
+        const land = predictLanding({ x: b.x, y: b.y, vx: v.vx, vy: v.vy, angle: 0, lastSide: side });
+        if (land && land.side !== side) return keys;
+    }
+    return AUTO_SPIKES[1];
+}
+
 function contactCandidate(p, b) {
     if (p.cooldown > 0) return null;
     const h = hitCircle(p);
@@ -423,8 +435,9 @@ function touchBall(p, b, events, contact = contactCandidate(p, b)) {
         p.swing = 0;
         type = 'powerHit';
     } else if (p.state === 'air' && p.spike > 0) {
-        // Jump-button spike: smash down near the net, drive it flat from further back.
-        const keys = p.autoSpike ? { down: Math.abs(p.x - NET.x) < 160, up: false, left: false, right: false } : inp;
+        // Jump-button spike (one thumb): the steepest of smash, drive and lob
+        // that clears the net from where the ball is.
+        const keys = p.autoSpike ? autoSpikeKeys(p.side, b) : inp;
         const v = spikeVelocity(p.side, keys);
         b.vx = v.vx;
         b.vy = v.vy;

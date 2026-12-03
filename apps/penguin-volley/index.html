@@ -40,6 +40,7 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
             </button>
 
+            <button class="hud-btn lesson-skip" id="lesson-skip" type="button" data-i18n="skipLesson" hidden>Skip lesson</button>
             <button class="hud-btn replay-skip" id="replay-skip" type="button" data-action="stop-replay" data-i18n="stopReplay" hidden>Stop replay</button>
             <p class="replay-badge" id="replay-badge" data-i18n="replay" hidden>Replay highlight</p>
 
@@ -47,11 +48,13 @@
                 <div class="card">
                     <h1 id="menu-title" data-i18n="title">Penguin Volley</h1>
                     <p class="tagline" data-i18n="tagline">Beach volleyball on the ice</p>
-                    <div class="modes">
+                    <div class="modes menu-modes">
                         <button class="btn btn-primary" type="button" data-mode="cpu" data-i18n="vsCpu">1P vs CPU</button>
                         <button class="btn" id="tour-btn" type="button" data-mode="tour">CPU tour</button>
+                        <button class="btn" id="daily-btn" type="button" data-mode="daily">Daily challenge</button>
                         <button class="btn" type="button" data-mode="2p" data-i18n="twoP">2P on one keyboard</button>
                         <button class="btn" type="button" data-mode="practice" data-i18n="practice">Serve practice</button>
+                        <button class="btn" type="button" data-mode="tutorial" data-i18n="tutorial">Tutorial</button>
                     </div>
                     <details class="setup" id="setup">
                         <summary data-i18n="settings">Settings</summary>
@@ -155,6 +158,7 @@
                     <div class="modes">
                         <button class="btn btn-primary" type="button" data-action="resume" data-i18n="resume">Resume</button>
                         <button class="btn" type="button" data-action="menu" data-i18n="menu">Menu</button>
+                        <button class="btn" id="pause-skip" type="button" data-i18n="skipLesson" hidden>Skip lesson</button>
                     </div>
                     <div class="row pause-opts" role="group" aria-labelledby="pause-opts-label">
                         <span class="sr-only" id="pause-opts-label" data-i18n="quickSettings">Quick settings</span>
@@ -178,6 +182,13 @@
                         <button class="btn btn-primary" id="rematch" type="button" data-action="rematch">Play again</button>
                         <button class="btn" type="button" data-action="menu" data-i18n="menu">Menu</button>
                     </div>
+                    <details class="match-stats" id="match-stats" hidden>
+                        <summary data-i18n="matchStats">Match stats</summary>
+                        <table>
+                            <thead><tr><td></td><th scope="col" id="stat-h0">P1</th><th scope="col" id="stat-h1">CPU</th></tr></thead>
+                            <tbody id="stat-body"></tbody>
+                        </table>
+                    </details>
                 </div>
             </section>
 
