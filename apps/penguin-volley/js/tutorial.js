@@ -12,7 +12,9 @@ const MARKER_REACH = 20;
  * the net ('any' accepts every touch; 'dig' passes on a touch while diving).
  */
 export const LESSONS = [
-    { id: 'move', kind: 'move', markers: [80, 320] },
+    // Rings near the net: on phones the touch buttons cover x < 250 of the floor.
+    // The player starts at 170, so this is a walk right, then back left.
+    { id: 'move', kind: 'move', markers: [360, 280] },
     { id: 'jump', kind: 'jump' },
     { id: 'bump', kind: 'ball', need: 'any', player: 200, ball: { x: 200, y: 110, vx: 0, vy: 0 } },
     { id: 'spike', kind: 'ball', need: 'spike', player: 300, ball: { x: 285, y: 200, vx: 0.4, vy: -7 } },

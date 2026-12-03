@@ -172,8 +172,8 @@ test('every tutorial lesson can be passed', () => {
     let marker = 0;
     assert.equal(runLesson(lessonIndex('move'), (f, w) => {
         const p = w.players[0];
-        if (marker === 0 && Math.abs(p.x - 80) < 20) marker = 1;
-        return press(marker === 0 ? { left: true } : { right: true });
+        if (marker === 0 && Math.abs(p.x - 360) < 20) marker = 1;
+        return press(marker === 0 ? { right: true } : { left: true });
     }).result, 'pass');
     assert.equal(runLesson(lessonIndex('jump'), f => press({ up: f === 2 })).result, 'pass');
 
