@@ -1042,7 +1042,10 @@ function showOverlay(name) {
         $('#share').hidden = !game.result;
         $('#rematch').textContent = rematchLabel();
     }
-    if (activeDialog) requestAnimationFrame(() => focusable(activeDialog)[0]?.focus());
+    // Focus after layout. The dialog may already be closed by then (a quick
+    // click on Play again), so check it is still the open one.
+    const dialog = activeDialog;
+    if (dialog) requestAnimationFrame(() => { if (activeDialog === dialog) focusable(dialog)[0]?.focus(); });
 }
 
 function pause() {
