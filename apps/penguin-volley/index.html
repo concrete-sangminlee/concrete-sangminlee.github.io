@@ -106,6 +106,14 @@
                                 <button type="button" data-hand="left" data-i18n="leftHand">Left-handed</button>
                             </span>
                         </div>
+                        <div class="opt touch-pref" role="group" aria-labelledby="tsize-label">
+                            <span class="opt-label" id="tsize-label" data-i18n="touchSize">Button size</span>
+                            <span class="seg">
+                                <button type="button" data-tsize="s" data-i18n="sizeS">Small</button>
+                                <button type="button" data-tsize="m" data-i18n="sizeM">Medium</button>
+                                <button type="button" data-tsize="l" data-i18n="sizeL">Large</button>
+                            </span>
+                        </div>
                         <div class="opt">
                             <label class="opt-label" for="hat" data-i18n="hat">Hat</label>
                             <select class="select" id="hat"></select>
@@ -128,6 +136,15 @@
                         <button class="btn btn-small" id="install" type="button" data-i18n="install" hidden>Install app</button>
                         <button class="btn btn-small" id="update" type="button" data-i18n="update" hidden>Update app</button>
                     </div>
+                    <details class="howto keymap" id="keymap">
+                        <summary data-i18n="keyboardKeys">Keyboard keys</summary>
+                        <p class="keymap-help" data-i18n="keyHelp">Choose a key, then press the new one. Escape cancels.</p>
+                        <table>
+                            <thead><tr><td></td><th scope="col" data-i18n="p1">P1</th><th scope="col" data-i18n="p2">P2</th></tr></thead>
+                            <tbody id="keymap-body"></tbody>
+                        </table>
+                        <button class="link" id="keys-reset" type="button" data-i18n="keysReset">Reset keys</button>
+                    </details>
                     </details>
                     <details class="howto">
                         <summary data-i18n="howTo">How to play</summary>
@@ -140,6 +157,8 @@
                             <tbody id="rec-body"></tbody>
                         </table>
                         <ul id="rec-extra"></ul>
+                        <h3 class="rec-sub" data-i18n="recent">Recent matches</h3>
+                        <ol class="recent" id="recent"></ol>
                         <div class="rec-actions">
                             <button class="link" id="rec-export" type="button" data-i18n="recExport">Export records</button>
                             <button class="link" id="rec-import" type="button" data-i18n="recImport">Import records</button>
@@ -167,6 +186,7 @@
                     <h2 id="pause-title" data-i18n="paused">Paused</h2>
                     <div class="modes">
                         <button class="btn btn-primary" type="button" data-action="resume" data-i18n="resume">Resume</button>
+                        <button class="btn" id="pause-restart" type="button" data-i18n="restart">Restart</button>
                         <button class="btn" type="button" data-action="menu" data-i18n="menu">Menu</button>
                         <button class="btn" id="pause-skip" type="button" data-i18n="skipLesson" hidden>Skip lesson</button>
                     </div>

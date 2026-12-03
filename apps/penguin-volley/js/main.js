@@ -5,8 +5,9 @@ import { createRenderer } from './render.js';
 import { createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { STRINGS, detectLang } from './i18n.js';
-import { loadStats, recordMatch, recordPractice, recordPerfectHits, recordHighlightViewed, recordShare, recordTourComplete, recordTutorialComplete, recordDaily, currentDailyStreak, recordSurvival, exportStats, parseImport, replaceStats, unlockAchievements, resetStats, LEVELS } from './stats.js';
+import { loadStats, recordMatch, recordPractice, recordPerfectHits, recordHighlightViewed, recordShare, recordTourComplete, recordTutorialComplete, recordDaily, currentDailyStreak, recordSurvival, recordHistory, exportStats, parseImport, replaceStats, unlockAchievements, resetStats, LEVELS } from './stats.js';
 import { HATS, HAT_IDS, hatUnlocked, hatsFor, hatOf } from './hats.js';
+import { ACTIONS, normalizeBindings, bindKey, bindingLabels, fillKeys, keyLabel } from './keys.js';
 import { LESSONS, startLesson, stepLesson, lessonTarget } from './tutorial.js';
 import { createMatchStats, startRallyStats, countEvent, countPoint, MATCH_STAT_ROWS } from './matchstats.js';
 import { dailyChallenge, dayId } from './daily.js';
@@ -52,6 +53,8 @@ function load() {
         matchesStarted: finiteInt(raw.matchesStarted, 0),
         tourStage: Math.min(TOUR.length - 1, finiteInt(raw.tourStage, 0)),
         hat: oneOf(raw.hat, HAT_IDS, 'none'),
+        keys: normalizeBindings(raw.keys),
+        touchSize: oneOf(raw.touchSize, ['s', 'm', 'l'], 'm'),
     };
 }
 const settings = load();
@@ -71,6 +74,7 @@ const renderer = createRenderer(canvas);
 const audio = createAudio();
 audio.enabled = settings.sound;
 const input = createInput({
+    bindings: settings.keys,
     isActive: () => game.phase === 'play' || game.phase === 'ready' || LESSON_PHASES.has(game.phase),
     onPadChange: (pad, on) => { toast(on ? t().padOn : t().padOff); applyText(); },
 });
@@ -286,11 +290,11 @@ function hintText() {
     if (game.mode === 'practice') return s.hintServe;
     if (game.mode === '2p') {
         if (input.padCount >= 2) return [`${s.p1}: ${s.hintPad}`, `${s.p2}: ${s.hintPad}`];
-        return [s.hintKeys1, s.hintKeys2];
+        return [keyText(s.hintKeys1), keyText(s.hintKeys2)];
     }
     if (isTouch() || input.touchUsed) return s.hintTouch;
     if (input.padCount > 0) return s.hintPad;
-    return s.hintCpuKeys;
+    return keyText(s.hintCpuKeys);
 }
 
 const labels = () => {
@@ -484,7 +488,7 @@ function lessonKeys() {
     const k = t().lessonKeys;
     if (isTouch() || input.touchUsed) return k.touch;
     if (input.padCount > 0) return k.pad;
-    return k.keys;
+    return Object.fromEntries(Object.entries(k.keys).map(([name, text]) => [name, keyText(text)]));
 }
 
 const lessonInstruction = () => t().lessonText[LESSONS[game.lesson.index].id](lessonKeys());
@@ -771,6 +775,17 @@ function finishMatch() {
     });
     stats = res.stats;
     stats = recordPerfectHits(stats, game.perfectHits);
+    stats = recordHistory(stats, {
+        date: dayId(),
+        mode: game.survival ? 'survival' : game.daily ? 'daily' : game.tour ? 'tour' : game.mode,
+        level: game.mode === 'cpu' && !game.survival ? matchLevel() : null,
+        lv: game.survival ? survivalLevel() : null,
+        rules: matchRules(),
+        format: game.format,
+        won: game.winner === 0, // in 2P: player 1 won
+        score: [...game.scores],
+        sets: [...game.sets],
+    });
     game.result = Object.freeze({
         mode: game.mode,
         winner: game.winner,
@@ -900,6 +915,7 @@ function finishPractice() {
     const res = recordPractice(stats, game.practice.hits);
     stats = res.stats;
     game.result = Object.freeze({ mode: 'practice', hits: game.practice.hits, attempts: game.practice.total });
+    stats = recordHistory(stats, { date: dayId(), mode: 'practice', score: [game.practice.hits, game.practice.total] });
     const notes = res.improved ? [t().newPracticeBest(stats.practiceBest)] : [];
     notes.push(...unlockEarned({ mode: 'practice' }));
     $('#over-record').textContent = notes.join('\n');
@@ -1172,6 +1188,7 @@ function renderRecords() {
     });
     $('#rec-body').replaceChildren(...rows);
     renderAchievements();
+    renderRecent();
     $('#rec-extra').replaceChildren(...[
         s.recStreak(stats.bestStreak),
         s.recRally(stats.longestRally),
@@ -1186,6 +1203,150 @@ function renderRecords() {
         li.textContent = text;
         return li;
     }));
+}
+
+/** The menu mode that starts a match like the current one. */
+const currentModeKey = () => (game.tour ? 'tour' : game.daily ? 'daily' : game.survival ? 'survival' : game.mode);
+
+function renderRecent() {
+    const s = t();
+    const items = stats.history.slice(0, 10).map(h => {
+        const li = document.createElement('li');
+        const mode = s.histModes[h.mode] + (h.level ? ` ${s[h.level]}` : '');
+        li.append(`${h.date.slice(5).replace('-', '/')} · ${mode} · `);
+        const res = document.createElement('span');
+        const score = h.format === 'bo3' && h.sets ? `${h.sets[0]}–${h.sets[1]}` : `${h.score[0]}–${h.score[1]}`;
+        if (h.mode === 'practice') res.textContent = s.histPractice(h.score[0]);
+        else if (h.mode === 'survival') res.textContent = s.histSurvival(h.score[0], h.lv);
+        else if (h.mode === '2p') res.textContent = `${h.won ? s.histP1 : s.histP2} ${score}`;
+        else {
+            res.className = h.won ? 'won' : 'lost';
+            res.textContent = `${h.won ? s.histResult.won : s.histResult.lost} ${score}`;
+        }
+        li.append(res);
+        return li;
+    });
+    if (!items.length) {
+        const li = document.createElement('li');
+        li.className = 'is-empty';
+        li.textContent = s.recentEmpty;
+        items.push(li);
+    }
+    $('#recent').replaceChildren(...items);
+}
+
+// ------------------------------------------------------------------ keyboard keys
+let keyLayout = null; // navigator.keyboard layout map, where the browser has one
+let capture = null;   // { player, action } while waiting for a new key
+let swallowKeyUp = null;
+const keyLabels = () => bindingLabels(settings.keys, keyLayout);
+/** Help text with {left1}-style placeholders filled from the current keys. */
+const keyText = text => fillKeys(text, keyLabels());
+
+function renderKeymap() {
+    const s = t();
+    const labels = keyLabels();
+    const names = [s.p1, s.p2];
+    $('#keymap-body').replaceChildren(...ACTIONS.map(action => {
+        const tr = document.createElement('tr');
+        const th = document.createElement('th');
+        th.scope = 'row';
+        th.textContent = s.actions[action];
+        tr.append(th, ...[0, 1].map(player => {
+            const td = document.createElement('td');
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'keycap';
+            b.dataset.player = String(player);
+            b.dataset.action = action;
+            const waiting = capture?.player === player && capture.action === action;
+            b.classList.toggle('is-capturing', waiting);
+            b.textContent = waiting ? s.pressKey : labels[player][action];
+            b.setAttribute('aria-label', waiting ? s.keyCaptureLabel(names[player], s.actions[action]) : s.keyButtonLabel(names[player], s.actions[action], labels[player][action]));
+            td.append(b);
+            return td;
+        }));
+        return tr;
+    }));
+}
+
+const keycap = (player, action) => $(`#keymap-body .keycap[data-player="${player}"][data-action="${action}"]`);
+
+function startCapture(player, action) {
+    capture = { player, action };
+    renderKeymap();
+    keycap(player, action)?.focus();
+    $('#status').textContent = t().keyCaptureLabel([t().p1, t().p2][player], t().actions[action]);
+}
+
+function endCapture(focus = true) {
+    const was = capture;
+    capture = null;
+    renderKeymap();
+    if (was && focus) keycap(was.player, was.action)?.focus();
+}
+
+function bindKeymap() {
+    $('#keymap-body').addEventListener('click', e => {
+        const b = e.target.closest('.keycap');
+        if (b) startCapture(Number(b.dataset.player), b.dataset.action);
+    });
+    // Capture phase on window: runs before the game, pause and input handlers.
+    addEventListener('keydown', e => {
+        if (!capture) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (e.code === 'Escape') {
+            endCapture();
+            return;
+        }
+        if (e.repeat) return;
+        const s = t();
+        const { player, action } = capture;
+        const next = bindKey(settings.keys, player, action, e.code);
+        if (!next) {
+            toast(s.keyReserved(keyLabel(e.code, keyLayout)));
+            return; // still waiting
+        }
+        const old = settings.keys[player][action];
+        let moved = null;
+        for (let p = 0; p < 2; p++) for (const a of ACTIONS) if ((p !== player || a !== action) && settings.keys[p][a] !== next[p][a]) moved = [p, a];
+        settings.keys = next;
+        save();
+        input.setBindings(next);
+        swallowKeyUp = e.code; // its keyup must not click the focused button
+        endCapture();
+        applyText();
+        keycap(player, action)?.focus();
+        const names = [s.p1, s.p2];
+        const label = keyLabel(next[player][action], keyLayout);
+        toast(moved
+            ? s.keySwapped(label, names[moved[0]], s.actions[moved[1]], keyLabel(old, keyLayout))
+            : s.keySet(names[player], s.actions[action], label));
+    }, true);
+    addEventListener('keyup', e => {
+        if (e.code !== swallowKeyUp) return;
+        swallowKeyUp = null;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+    }, true);
+    addEventListener('pointerdown', e => {
+        if (capture && !e.target.closest?.('.keycap')) endCapture(false);
+    }, true);
+    addEventListener('blur', () => { if (capture) endCapture(false); });
+    $('#keymap').addEventListener('toggle', () => { if (!$('#keymap').open && capture) endCapture(false); });
+    $('#keys-reset').addEventListener('click', () => {
+        settings.keys = normalizeBindings(null);
+        save();
+        input.setBindings(settings.keys);
+        applyText();
+        toast(t().keysResetDone);
+    });
+    // Label keys as printed on this keyboard (Chromium: AZERTY shows Q for the A position).
+    const kb = navigator.keyboard;
+    const loadLayout = () => kb?.getLayoutMap?.().then(m => { keyLayout = m; applyText(); }).catch(() => {});
+    loadLayout();
+    kb?.addEventListener?.('layoutchange', loadLayout);
 }
 
 function renderAchievements() {
@@ -1242,7 +1403,7 @@ function applyText() {
         const li = document.createElement('li');
         const b = document.createElement('b');
         b.textContent = k;
-        li.append(b, ' ', v);
+        li.append(b, ' ', keyText(v));
         return li;
     }));
     $$('[data-level]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.level === settings.level)));
@@ -1253,6 +1414,8 @@ function applyText() {
     $$('[data-theme]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.theme === settings.theme)));
     $$('[data-hand]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.hand === settings.touchHand)));
     $('#touch').classList.toggle('is-left-handed', settings.touchHand === 'left');
+    $$('[data-tsize]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tsize === settings.touchSize)));
+    document.documentElement.dataset.touchSize = settings.touchSize;
     document.documentElement.dataset.arena = settings.theme;
     renderer.setTheme(settings.theme);
     const colors = { ice: '#2f86c8', sunset: '#a84f62', night: '#101b42' };
@@ -1268,7 +1431,9 @@ function applyText() {
         if (b.dataset.text !== undefined) b.textContent = fs ? s.exitFullscreen : s.fullscreen;
     });
     $('#vibration').hidden = !(isTouch() || input.padCount > 0);
-    $('.touch-pref').hidden = !isTouch();
+    $$('.touch-pref').forEach(el => { el.hidden = !isTouch(); });
+    $('#keymap').hidden = isTouch();
+    renderKeymap();
     applyHatSelect();
     renderRecords();
     announce();
@@ -1340,6 +1505,7 @@ function bindUI() {
     pick('format', 'format');
     pick('theme', 'theme');
     pick('hand', 'touchHand');
+    pick('tsize', 'touchSize');
     const toggleSound = () => {
         audio.enabled = !audio.enabled;
         settings.sound = audio.enabled;
@@ -1373,8 +1539,10 @@ function bindUI() {
         audio.play('select');
     });
     $$('[data-action="rematch"]').forEach(b => b.addEventListener('click', () => startMatch(
-        game.tour ? 'tour' : game.daily ? 'daily' : game.survival ? 'survival' : game.mode === 'demo' || game.mode === 'tutorial' ? 'cpu' : game.mode,
+        game.mode === 'demo' || game.mode === 'tutorial' ? 'cpu' : currentModeKey(),
     )));
+    $('#pause-restart').addEventListener('click', () => startMatch(currentModeKey()));
+    bindKeymap();
     $('#lesson-skip').addEventListener('click', skipLesson);
     $('#pause-skip').addEventListener('click', skipLesson);
     $$('[data-action="menu"]').forEach(b => b.addEventListener('click', toMenu));
@@ -1426,7 +1594,7 @@ function bindUI() {
     const onMotion = e => { reducedMotion = e.matches; if (reducedMotion) { game.trail = []; game.flash = 0; game.shake = 0; game.freeze = 0; } };
     if (motionPreference.addEventListener) motionPreference.addEventListener('change', onMotion);
     else motionPreference.addListener(onMotion);
-    if (!isTouch()) $('.touch-pref').hidden = true;
+    if (!isTouch()) $$('.touch-pref').forEach(el => { el.hidden = true; });
 
     const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
     const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
