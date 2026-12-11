@@ -3,6 +3,7 @@ name: Maintenance
 # Weekly: publications on ORCID that are missing from contents/publications.yml,
 # and dead external links on the built site. Findings go into one open issue
 # ("Site maintenance report"), which is closed again once everything is clean.
+# With Issues turned off, the report stays in the run's job summary only.
 # On pull requests that change this job it only prints the report.
 on:
   schedule:
@@ -46,6 +47,12 @@ jobs:
           FINDINGS: ${{ steps.report.outputs.findings }}
           REPO: ${{ github.repository }}
         run: |
+          # When Issues are turned off, the report is already in
+          # the job summary above, so skip the issue instead of failing the run.
+          if [ "$(gh api "repos/$REPO" --jq .has_issues)" != "true" ]; then
+            echo "::notice title=Site maintenance report::Issues are disabled, so the report is only in this run's summary (findings: ${FINDINGS:-0})."
+            exit 0
+          fi
           TITLE="Site maintenance report"
           NUM=$(gh api "repos/$REPO/issues?state=open&per_page=100" --jq "[.[] | select(.title == \"$TITLE\" and (.pull_request | not))][0].number // empty")
           if [ "${FINDINGS:-0}" -gt 0 ]; then
