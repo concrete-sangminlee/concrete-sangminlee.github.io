@@ -507,7 +507,9 @@ export function predictLanding(ball, maxSteps = 200) {
 /**
  * Advance one frame. `inputs` is [p1, p2]. `options.maxTouches` is opt-in;
  * null, zero, or omission leaves touches unlimited.
- * @param {{ maxTouches?: number | null, allowContacts?: boolean }} [options]
+ * `options.allowContacts` is true (default), false, or [side0, side1] to let
+ * only some players touch the ball (spike practice: player 2 stands aside).
+ * @param {{ maxTouches?: number | null, allowContacts?: boolean | boolean[] }} [options]
  */
 export function stepWorld(world, inputs, options = {}) {
     const events = /** @type {any[]} */ ([]);
@@ -524,8 +526,9 @@ export function stepWorld(world, inputs, options = {}) {
     // Detect against one shared ball state. Sequential detection gave side 1 an
     // ordering advantage because side 0 could move the ball before its check.
     let contactSide = -1;
-    if (options.allowContacts !== false) {
-        const contacts = world.players.map(p => contactCandidate(p, b));
+    const allow = options.allowContacts;
+    if (allow !== false) {
+        const contacts = world.players.map((p, i) => (Array.isArray(allow) && !allow[i] ? null : contactCandidate(p, b)));
         if (contacts[0] && contacts[1]) {
             clashBall(world.players, b, contacts, events);
         } else if (contacts[0]) {

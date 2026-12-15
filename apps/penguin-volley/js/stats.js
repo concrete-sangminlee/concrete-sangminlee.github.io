@@ -6,9 +6,9 @@
 import { previousDay } from './daily.js';
 
 const KEY = 'penguin-volley-stats';
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 export const HISTORY_MAX = 20;
-const HISTORY_MODES = ['cpu', 'tour', 'daily', 'survival', '2p', 'practice'];
+const HISTORY_MODES = ['cpu', 'tour', 'daily', 'survival', '2p', 'practice', 'spike'];
 export const EXPORT_FORMAT = 'penguin-volley-records';
 const IMPORT_MAX_CHARS = 200000;
 const LEVELS = ['easy', 'normal', 'hard'];
@@ -37,6 +37,7 @@ function empty() {
         spikes: 0,
         matches2p: 0,
         practiceBest: 0,
+        spikePracticeBest: 0,
         perfectHits: 0,
         highlightsViewed: 0,
         shares: 0,
@@ -102,6 +103,7 @@ function normalizeStats(value) {
         spikes: nonnegative(source.spikes),
         matches2p: nonnegative(source.matches2p),
         practiceBest: Math.min(10, nonnegative(source.practiceBest)),
+        spikePracticeBest: Math.min(10, nonnegative(source.spikePracticeBest)),
         perfectHits: nonnegative(source.perfectHits),
         highlightsViewed: nonnegative(source.highlightsViewed),
         shares: nonnegative(source.shares),
@@ -184,10 +186,12 @@ export function recordMatch(stats, {
     return { stats, newBest };
 }
 
-export function recordPractice(stats, hits) {
+/** Record a finished practice of `drill` ('serve' or 'spike'). Returns { stats, improved }. */
+export function recordPractice(stats, hits, drill = 'serve') {
     stats = normalizeMutable(stats);
-    const improved = hits > stats.practiceBest;
-    stats.practiceBest = Math.max(stats.practiceBest, Math.min(10, nonnegative(hits)));
+    const key = drill === 'spike' ? 'spikePracticeBest' : 'practiceBest';
+    const improved = hits > stats[key];
+    stats[key] = Math.max(stats[key], Math.min(10, nonnegative(hits)));
     store(stats);
     return { stats, improved };
 }
